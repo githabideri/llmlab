@@ -103,9 +103,13 @@ It loads from a 551 MB pre-quantized sidecar; on cards under 24 GiB the
 *selector codebooks* (206 MiB) default to pinned **host** memory, and the
 engine's own cost model (`df2_ctx_cost`, ≈2.2e-5 plain-steps per context token
 beyond 2K, plain step at ≥0.5 ≈ 24,775 tokens) then disables drafting at depth
-— upstream issue **#7388** (a 3090 24 GB run measured 69.4 → 118.2 t/s, +70%,
-at ~35.8K occupied with `STRATA_INK_DFLASH2_CODEBOOK=gpu`; the fix is a
-one-line env in our pin).
+— upstream issue **#7388**: a 24 GB 3090 with the all-experts-in-VRAM SQ-20 pack
+lost all drafting past ~24.8K occupied (the issue's own boundary check: 21,715
+tokens → 99.7 t/s with 168/157 drafts; 26,083 → 73.4 with none) and gained it
+back with the one-line env — 69.4 → 118.2 t/s, 1,223/1,043 drafts accepted
+(85%). The measurement protocol is a 35,794-token fill prompt; the table rows
+labeled "128K/256K" are `--max-context` window sizes, and both behave
+identically (the window is not the trigger, the occupied length is).
 
 What we found on the 12 GB card (all arms: IQ3_S, k8v4, kv-offload on,
 thinking off, temp 0, 64-token decodes; env verified present in the engine
@@ -216,12 +220,53 @@ strength — the #7388 numbers hold there). That campaign is the next one.
   model (the pin's 2026-11-26 default-drafter decision makes the sidecar
   auto-selected — park it to get "off").
 - Upstream issues referenced: Niko1221/Strata #7388 (DFlash2 host-codebook
-  kill at depth; env fix in-pin), #6710 (bench-vs-serve; not reproducible in
-  0.1.70), #7034 (the 256K "KV boundary" wedge — decomposed upstream into the
-  CPU vision encoder, a fatal-error shutdown, and the drafting-auto
-  mis-resolve; no KV-boundary bug demonstrated), simplexai-labs/PolyStrata
-  #256 (cache-bias; opt-in in both pins, answers move, off by default — left
-  off during this campaign per its quality caveat).
+  kill at depth; still open as of 2026-11-29, and *not* fixed in the 10 commits
+  past our pin — the env workaround is the only path), #6710 (bench-vs-serve;
+  open, no linked fix upstream; not reproducible in our pin, §3), #7034 (the
+  256K "KV boundary" wedge — decomposed upstream into the CPU vision encoder,
+  a fatal-error shutdown, and the drafting-auto mis-resolve; no KV-boundary
+  bug demonstrated), simplexai-labs/PolyStrata #256 (cache-bias; closed and
+  folded into `COMMUNITY_BENCHMARKS.md`; our pin is the repo's HEAD, so there
+  is no upgrade to chase there), plus the r/LocalLLM "modified Maya engine"
+  thread — see the addendum below.
 - Not measured here: wall energy per phase (the 1 Hz power daemon was broken
   partway through the campaign); treat any future energy numbers as a fresh
   measurement.
+
+## Addendum (2026-11-29, same day): upstream research lane findings
+
+A parallel read-only research lane worked the five upstream leads while this
+campaign ran; its verified-in-tree findings that sharpen the above:
+
+- **0.1.71 is ten commits past our pin and fixes none of our problems.**
+  The DFlash2 codebook line is byte-identical on main. What *is* new: a
+  ≥128-tokens-per-slot burst read for batched serve prefill (`e473dc98`), an
+  auto K/V placement rework for >16 slots on <30 GiB cards (`ca536f2b` — the
+  multi-slot case, not our single-user shape), and RCO tensor-core prefill
+  kernels that decode each weight block once per 8-token group
+  (`STRATA_INK_IQ_TG`, `93e5e393`) — the one 0.1.71 lever worth testing on a
+  24 GB+ card before blaming the model.
+- **The Maya thread's build is private.** Author (Reddit u/powerrangersspd)
+  published no code, fork, or PR; the promised writeup never arrived. Two of
+  its five optimizations are close to our maya-ik2 pin (`27daec5e`): the
+  4-bit Walsh-Hadamard KV kernel *already exists in the tree*
+  (`kv_q4.cu` + parity tests) but is not wired to `IK2_KV`, which accepts
+  only fp8/f16 — a candidate future lane on the Maya engine, quality-gated
+  like the q8_0-KV runs. The loop-scan-resistant expert eviction the author
+  claims is already shipped in another form (`evict_scan()` in
+  `ik2_main.cu`). All the thread's numbers stay UNVERIFIED (one account, no
+  artifacts).
+- **PolyStrata scale correction for anyone re-reading #256:** the
+  reporter's `--cache-bias 0.2` was a pre-sigmoid scale from a private build
+  and maps to about **0.05** on the official flag's scale; the k8v4 KV in
+  that thread does not exist in official strata-poly (fp16/fp8/q8_0 only —
+  which is why the baseline here used q8_0). The official flag re-ranks
+  expert *selection* by current VRAM residency while the mixing weights stay
+  the router's own, so it is quality-affecting by design and was left off,
+  per its own help text ("the answers move").
+- **Naming the drafter explicitly is required in this pin** at the serve
+  layer: the auto-resolver's supported families are qwen/gyro/unsloth
+  (`drafting.py:497`), so an Inkling model under `"drafting": "auto"` gets no
+  drafter at all — the same silent-off pattern as #7034's third item. The
+  engine-side sidecar auto-detection (§2) is a different, lower layer; both
+  must line up.
