@@ -270,3 +270,50 @@ campaign ran; its verified-in-tree findings that sharpen the above:
   drafter at all — the same silent-off pattern as #7034's third item. The
   engine-side sidecar auto-detection (§2) is a different, lower layer; both
   must line up.
+
+## Addendum 2 (2026-11-29, evening): the DFlash2 arms were forced, and the "second depth gate" is named
+
+Two corrections to §2, both established by the follow-up campaign's
+diagnostic lane (a separate build of the same pin with per-step decision
+logging; its 8-slot replicas reproduced the §2 table cell-for-cell,
+including the 40/30 and 67/34 draft counts).
+
+1. **The host- and gpu-codebook arms ran with `STRATA_INK_DFLASH2_FORCE=1`**
+   (set by the harness script that launched them), not unforced. The
+   "unforced" characterization in §2 was a mislabel of that script. The
+   off arm was drafter-free as stated. This matters because an *unforced*
+   DFlash2 on this card does not draft at all from 2,048 tokens (the
+   hybrid-residency plain-step rule) — the 8K drafting seen in the two
+   drafter arms was force-bypassing exactly that rule.
+2. **The "second, unexplained depth gate" (zero drafts at ≥20K in both
+   drafter arms) is not a depth condition.** The DFlash2 greedy draft step
+   in this pin (`dspark_spec_step_greedy`, `engine/src/inkling2/cuda/
+   ink_cuda_backend.cu`) only executes for a request sitting in **slot 0**
+   (`slot != 0 || dspark_slot_ != 0` early return), while the serve wrapper
+   rotates sequential new-conversation requests over all eight slots. In
+   the §2 runs the 8K cell happened to land on slot 0 and drafted; the
+   32K/50K/128K cells landed on slots 1-3 and decoded plain for their whole
+   lives, in both codebook arms, at every depth. The drafter was allocated
+   per slot (8 copies) but only one was ever used.
+3. The complete gate inventory (all measured, all named in the follow-up
+   report): residency veto at load (never hit here), the plain-step rule
+   (the real killer of unforced drafting on a hybrid card), the #7388
+   host-codebook context-cost gate at ~24,775 tokens (real; not disabled by
+   FORCE), and the spec-adapt governor (`--draft-adapt`, the wrapper
+   default), which parks the drafter after 40 plain steps and re-probes —
+   self-sustaining once drafting stops earning (from ~64K up in 1-slot
+   mode).
+4. Refined verdict: on this 12 GB card, DFlash2 is at best a **small
+   1-slot lever** (+2 to +3 t/s, roughly +10%, in the 32K-50K band; a wash
+   below 20K; parked by the governor above ~64K) and **no lever at all in
+   8-slot serve** (unforced: plain-step rule; forced: slot-0 path). §2's
+   "no lever" conclusion holds for the 8-slot deployment mode; the reason
+   is now known instead of unexplained.
+5. Two operational traps for anyone running DFlash2 on this pin: the serve
+   wrapper does **not** pass the config file's `env` field into the engine
+   child (export the `STRATA_*` variables in the launching shell), and the
+   config must name `"drafting": "dflash2"` explicitly or the wrapper's
+   probe-based default turns the drafter off.
+
+The follow-up report (the 2026-11-30 bd775i optimization campaign) carries
+the forced-draft economics table and an upstream-ready minimal repro.
