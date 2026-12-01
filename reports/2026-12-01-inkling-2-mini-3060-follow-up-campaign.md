@@ -382,3 +382,72 @@ it reaches a pin.
   prefix-cache finding auditable), per-phase serve/driver/engine logs,
   the sampler files, and the claim table with every verdict marked
   measured; the lane work ran on bd775i's campaign workspace.
+
+## Addendum 2 (2026-12-01, post-campaign): the adopted 8094 serve carries vision
+
+This addendum corrects a statement in this report made at campaign close,
+when the local build simply had not been built with the vision path. It
+is a build/wiring correction, not a new capability claim: the pinned
+PolyStrata commit `42e489d1` always shipped the capability.
+
+**What the report said.** Section 4 ("Vision (native engine only — the
+PolyStrata build has no vision path)") and the deployment section ("The
+stock engine remains the vision option") both stated that the PolyStrata
+build had no vision path. That was true of *our* build: the Nix
+derivation built only the `strata-poly` language engine target, and the
+serve config carried no `vision` section. The source tree at `42e489d1`
+does ship a CPU vision encoder: `terminal/tools/vision` (Strata's own
+Qwen vision tower, self-contained, no ggml or llama.cpp), the `vision`
+config section of `terminal/serve/server.py`, and the GENI picture
+protocol in `engine/src/poly/main.cpp` (the poly engine reads pictures
+whenever a request carries them; there is no `--vision` engine flag).
+The docs of that tree say the same (`docs/models/inkling.md`: pictures
+go through Unsloth's `mmproj-F16.gguf`, read on the CPU or the card).
+
+**What changed on the box (all on `bd775i`).**
+
+- The CPU encoder was built natively from the same pinned-commit tarball
+  as the engine (Nix, `STRATA_VISION_CUDA=OFF`, target `strata-vision`):
+  store path
+  `/nix/store/ag0aayf795fzz1q4vrk9rcnyb7wznhzc-polystrata-vision-42e489d1/bin/strata-vision`.
+  It creates no CUDA context (verified: nvidia-smi unchanged across a
+  standalone encode; the tower runs on 8 CPU threads).
+- The projector `mmproj-F16.gguf` (unsloth/Inkling-2-Mini-GGUF,
+  639348160 bytes, sha256
+  `3bff75ffeb2d6e0371ba7bd42e30d26a7d98aea681fa44b03b5a20891cfa2c5f`) was
+  added beside the model on the box. It is distinct from the native
+  engine's `Inkling-2-Mini-Vision.strata` bundle; the two formats are
+  not interchangeable.
+- The 8094 serve config gained the `vision` section
+  (`{exe, mmproj, model, gpu: false, threads: 8, max_tokens: 1024}`);
+  the pre-change config is kept as the one-command rollback. The
+  encoder is spawned on the first picture and stops itself after 120 s
+  without one, so an idle serve keeps its previous shape (no extra
+  process, no VRAM).
+
+**Measured (details in the private campaign record, lane V1).**
+
+- The five-catalog vision task: **5/5 tasks, 36/36 assertions** under the
+  production shape (thinking on) — versus the native engine's 4/5 tasks,
+  25/25, where the fifth task died on the serve's reply-budget cliff
+  (section 4). The cliff does not reproduce on the poly engine.
+- Encoding: ~0.6 s per image on the CPU tower (cold start adds ~0.5 s),
+  versus ~10 s/image on the native CPU ViT; encoder peak ~900 MiB RAM;
+  no measurable VRAM added.
+- Eight additional probes (multi-image, same-conversation follow-ups,
+  image at 32K/128K context, a 20-minute park with an image, prefix-cache
+  behavior with and without images, text around images) all pass; the
+  prefix cache includes image tokens and a different image invalidates
+  from the image position. The one honest weakness: a generated
+  screenshot with 12 px monospace text — two of three planted values
+  read correctly, one hallucinated.
+- **Text regression: none.** The 8K/64K/128K ladder and the 128K
+  3-needle retention probe re-run before and after the wiring are
+  identical within noise (decode 53.4/38.9/27.9 t/s before,
+  52.6/38.8/28.0 after; retention 3/3 both times; the cached-token
+  columns match to the token).
+
+**Resulting state.** The adopted 8094 serve on `bd775i` now carries
+vision (`/v1/models` reports `["text","image"]`); everything else about
+the adopted configuration is unchanged. The stock engine is no longer
+needed on this box as "the vision option", though it stays installed.
