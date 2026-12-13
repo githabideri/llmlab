@@ -2,7 +2,7 @@
 
 **Status:** Active (added 2026-10-09)
 
-Strata is the sparse-expert engine serving the flash-next class models. Launch flags are
+Strata is the sparse-expert engine serving the flash-next, inkling and qwen4 class models. Launch flags are
 serving facts and belong on the model card; this doc owns the *semantics* of what the engine
 reports, and the project's supply-chain rules for running it, so a card can point here
 instead of carrying an explanation.
@@ -58,19 +58,31 @@ Two further points from the video, verified against our builds: the MCP client s
 binary (never configured here; its egress code is inert), and an image-URL fetch path exists
 (wired but unused — we serve local models only).
 
-### How this project runs Strata (both 3060 deployments)
+### How this project runs Strata (current 3060 deployments)
 
-None of the three properties above is active:
+None of the three properties above is active, with one documented exception (below):
 
-- **Pinned source, compiled locally.** Both boxes build the engine from a source clone at an
-  exact commit (the v0.1.39/v0.1.41 tags, and for the 35B box the branch merge that carries
-  the v0.1.41 main) with in-tree CMake builds; the build logs are kept. No release binary is
-  ever downloaded.
+- **Pinned source, compiled locally.** Every box builds the engine from a source clone at an
+  exact commit with in-tree CMake builds; the build logs are kept. No release binary is
+  ever downloaded — with the one exception below. As of 2026-12-13 the pins are: the backup
+  and secondary boxes at the v0.1.39/v0.1.41 tags (the 35B box on the branch merge carrying
+  the v0.1.41 main); the BD775i flash-next lanes as NixOS derivations of the same recipe at
+  v0.1.41 (two-consumer) and v0.1.45 (solo); the BD775i inkling lanes at strata-inkling
+  commit 4560d037 (stock, vision-capable) and the PolyStrata fork at 42e489d1.
+- **One documented exception: the Qwen4 0.1.76 prebuilt.** The BD775i's boot-resident
+  Qwen4-35B-A3B deployment runs the released q4-lite 0.1.76 prebuilt, because the Qwen4
+  hybrid main-engine path only exists in that release line. It is re-linked against the OS
+  driver (the loader step is the NixOS-specific one), hash-pinned at deploy time, isolated
+  in its own directory and unit, LAN-only like the rest, and its auto-update behaviour is
+  flagged: as of 2026-12-13 the unit does not set `STRATA_NO_AUTO_UPDATE=1` (the upstream
+  default is auto-update on) and whether this build checks at runtime is unverified — the
+  first item of the hardening pass. Everything else in this section applies to it.
 - **Local modifications are declared and minimal.** The only changes are a couple of
   documented `setup.py` lines (skipping the ~36 GB expert-weight staging where the box can't
   fit it); the unmodified original is kept alongside. Nothing else in the tree is touched.
 - **No auto-update, ever** (`STRATA_NO_AUTO_UPDATE=1`). A version move is a deliberate,
-  logged action (new clone, rebuild, re-test), never a background fetch.
+  logged action (new clone, rebuild, re-test), never a background fetch. The Qwen4 0.1.76
+  prebuilt is the one flagged exception (above).
 - **No network exposure.** The engine API binds to loopback only; where a service needs a
   front door it is a local proxy with its own random API key. The weights are local files;
   the runtime makes no outbound calls in this configuration.
@@ -89,3 +101,5 @@ predates the video). Check the upstream repo before assuming the official path i
 
 **The llama.cpp side, checked (2026-10-10):** mainline has merged the one community PR aimed at this class of engine — #29887, "a GPU cache for MoE experts kept in host memory" (2026-10-07): an LRU cache for host-resident experts, only misses uploaded, small batches only, off by default (`--moe-cache-mib N`). It cannot be deployed on a 12 GB card at 128K context (no VRAM headroom — see the
 [10-10 Re-A/B report](../reports/2026-10-10-llamacpp-mainline-rebuild-35b-a3b-single-3060.md)), which is part of why the Strata card on such a box still earns its keep.
+
+**State as of 2026-12-01:** the stock 0.1.70 engine's flat ~145 t/s prefill on the Inkling family was identified as a dead tensor-core path (TG=1) that 0.1.71's TG=8 fixes 3.0-3.9× — upstream issue material, and the reason the BD775i inkling lane runs the PolyStrata fork rather than waiting on a fixed native build. The Qwen4 family entered llama.cpp master as `model: qwen4` (PR #33626, untagged at the time of the BD775i deployment) and is read by Strata as `qwen4exp` geometry.

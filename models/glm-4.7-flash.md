@@ -260,7 +260,7 @@ llama-server \
 
 ## Production Status
 
-**As of 2026-03-01:** GLM-4.7-Flash is the **default model for all LocalBot agents** (localbot-labmaster, localbot-fraktalia, localbot-llmlab, localbot-planning, localbot-polis, ht). Fallback: Nemotron-30B-A3B on CPU (llama-local).
+**As of 2026-03-01 (historical):** GLM-4.7-Flash was the **default model of the LocalBot agent fleet** on the now-retired OpenClaw gateway (localbot-labmaster, localbot-fraktalia, localbot-llmlab, localbot-planning, localbot-polis, ht). Fallback: Nemotron-30B-A3B on CPU (llama-local). The fleet was retired in favour of the pi agent stack; this paragraph records what ran at the time, not a current default.
 
 Previous default was Nemotron-3-Nano-30B-A3B, switched 2026-03-01 after multi-account Matrix fix enabled stable agent routing.
 

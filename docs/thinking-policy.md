@@ -31,7 +31,7 @@ Reasoning models generate internal chain-of-thought (CoT) tokens inside `<think>
 
 ### Agent Frameworks (OpenAI-compatible API)
 - Most frameworks pass `extra_body` or model-specific params.
-- For OpenClaw/similar: set thinking level at the session or model config level.
+- For agent frameworks (the estate now runs pi; the OpenClaw gateway behind this note is retired): set thinking level at the session or model config level.
 
 ## Policy Matrix
 

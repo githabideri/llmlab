@@ -77,3 +77,13 @@ residual is an upstream issue (slot MTP, issue #465-adjacent work).
 - The model itself: the 32K-tok/s-class prefill of a larger future
   quant is out of scope; this plan is about the same model on the same
   GPU with double the memory.
+
+**Update (2026-12-13):** the second SO-DIMM landed — the node is 96 GB
+dual-channel (2×48, 5200 MT/s; memcpy 50-59 GB/s, STREAM triad 86.5-89.2
+official formula). The `STRATA_UNBUFFERED_LOAD=1` workaround was removed from
+the node's strata units on the expectation that the file-tier complement now
+fits the page cache — **the reversal of this plan is applied as a config
+change, not yet measured**. The battery above (24/32/36 GiB + the 40 GiB full
+arena, two-conversation 200K+128K, buffered vs O_DIRECT, NVMe/PCIe
+instrumentation) has not run; it is the next campaign's first measurement
+(the node's next measurement campaign). See [2026-12-13](2026-12-13-bd775i-96gb-qwen4-deployment.md).
