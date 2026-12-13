@@ -45,7 +45,17 @@ Decode is **flat from 4K to 210K** — the 3B-active core plus 30/40 recurrent l
 - **`effort high` over-thinks:** a trivial prompt spent 19 of a 20-token budget on reasoning (finish `length`); a small `max_tokens` starves the visible answer. Send a lower per-request thinking level (or a generous budget) for quick tasks.
 - **The reported model id is coupled to the pack name** (`qwen4-35b-a3b-ud-iq4_xs`): renaming the serve's `model_name` drops `--pack`/`--expert-profile`/`--mtp` from the engine argv and the engine dies. The node's mux carries the canonical id and translates both ways (row-id ≠ backend-id).
 - **The 12-13 ladder's top rung 400'd:** the bench fixture expands a `target` ~1.6× into prompt tokens, so the 262,144 target produced a 419,455-token prompt against the 262,144 window and the engine rejected it ("requests are never truncated"). A bench-fixture overflow, not an engine fault — the 256K baseline serve is healthy.
-- **Supply-chain flag (2026-12-13):** the engine process did not carry `STRATA_NO_AUTO_UPDATE=1` (the upstream default is auto-update on); whether this build checks at runtime is unverified. Flagged for the hardening pass; everything else about the deployment follows the strata.md rules.
+- **Engine auto-update: off, declaratively (2026-12-13):** `STRATA_NO_AUTO_UPDATE=1`
+  is set in the unit (a one-line declarative change; the running process
+  inherits it, verified). The 0.1.76 control layer consumes no variable of
+  that name; its update path is consent-gated (an update never starts by
+  itself while a model is loaded; a service stops before any download) and
+  is not wired into the service entrypoints. No update activity in the
+  service journal since the 12-08 deployment, and no cached version-check
+  state exists. The release manifest's published hashes and the local
+  post-patchelf executable hashes are pinned in the node's runtime notes
+  (report addendum, same date). Everything else about the deployment
+  follows the strata.md rules.
 
 ## Vendor context (day-zero, not our measurements)
 
@@ -55,6 +65,7 @@ Against Qwen3.8-27B (the fleet's primary dense driver) the vendor 12-benchmark c
 
 - **2026-12-08:** deployed on the BD775i node (Strata q4-lite 0.1.76, 262K, INT8 KV, MTP-3) as the node's boot-resident default; the Qwen4 row landed in the node's mux (v1.1) and in the pi-web registry (personal-eval lane). 48 GB single-channel at the time.
 - **2026-12-13:** node moved to 96 GB dual-channel; re-bench unchanged (decode 92-97, prefill 1,592-2,186); the supervised reboot test passed with the unit boot-resident. [Report](../reports/2026-12-13-bd775i-96gb-qwen4-deployment.md).
+- **2026-12-13 (later the same day):** engine auto-update set declaratively off in the unit (supply-chain policy); the 0.1.76 update path investigated and found consent-gated and unwired in services; journal clean since 12-08; executable hash pins recorded. [Report addendum](../reports/2026-12-13-bd775i-96gb-qwen4-deployment.md).
 
 ## Links
 

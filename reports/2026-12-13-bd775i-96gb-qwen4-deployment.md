@@ -142,3 +142,19 @@ tournament (useful-work metric, not raw throughput), and the continuous
 operation (frozen control suite, hypothesis register, failure log, upstream
 reviews). The 91 GB free storage budget and the no-delete policy for unique
 artifacts apply throughout.
+
+## Addendum (12-13, later the same day): auto-update declaratively off
+
+`STRATA_NO_AUTO_UPDATE=1` is now set declaratively in all four strata
+units on the node (a new configuration generation; the unit diff was
+exactly that one line; the running service inherits it, verified in its
+process environment). Investigation of other automatic download or
+replacement mechanisms found: the 0.1.76 control layer consumes no
+variable of that name (it comes from the older generation); its update
+path is consent-gated by the upstream owner rule (an update never starts
+by itself while a model is loaded, and a service stops before any
+download) and is not wired into the service entrypoints; no update
+activity appears in the service journal since the 12-08 deployment, and
+no cached version-check state exists. The engine release manifest's
+published hashes and the local (post-patchelf) executable hashes are
+recorded in the node's runtime notes as standing pins.
