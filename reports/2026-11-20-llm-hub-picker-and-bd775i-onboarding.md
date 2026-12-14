@@ -152,10 +152,11 @@ Two corrections, both about identity labels, both mine:
 ## Addendum 2 (same day, correcting addendum 1)
 
 The explanation in addendum 1 was wrong and is corrected: the estate's two
-sites do **not** share an address space. Vienna's LAN is the 192.168.0/24
-and Freistadt's is the 192.168.178/24 — separate /24s, so the address prefix is a
-perfectly good site signal. The actual error was an inverted map (0.x was
-attributed to Freistadt instead of Vienna); the site values in the config
+sites do **not** share an address space. The two sites sit on separate
+private /24s (different 192.168.x prefixes; the actual subnets stay in the
+private estate inventory), so the address prefix is a
+perfectly good site signal. The actual error was an inverted map (one site's
+prefix was attributed to the other); the site values in the config
 and on the card were corrected against the estate's inventory and are right,
 but the "shared 0.x space" sentence above is false and should be read as
 retracted.
@@ -209,7 +210,7 @@ Three fixes landed in the same deploy:
   profile stays one switch away.
 
 ## Addendum 5 (measured-load tooltips; the vLLM pp lane shows the phase speed;
-fpx2 reports both of its 3060s again)
+the secondary GPU server (i5-7400) reports both of its 3060s again)
 
 - **The measured-load bar now explains itself.** On cards that have the bar,
   the label's hover tooltip spells out what it is (measured per-profile VRAM
