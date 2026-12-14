@@ -186,6 +186,12 @@ The upstream `f8f0a47a` "quantized-KV flash-attention scratch blowup" does **not
 
 ---
 
+## Candidate implementation (2026-12-14 evening, unmeasured) — llamAmpere v0.9.0.3 on the pair
+
+llamAmpere (a llama.cpp-mainline fork tuned for `sm_86`, commit b4616a8 = tag v0.9.0.3) publishes dual-3090 numbers for the **Swift 1.5 revision of Qwen3.8-27B**: the **5.79 bpw 19.99 GB "5-bit v2 near-lossless" tier** (KLD 0.0015 / Top-1 99.1% / EAR 99.15% vs its BF16 base) at **142.8 t/s 1-user / 246.3 t/s 4-user** with 262K (1-user) / 428K (4-user) context, and the 4.2 bpw 14.4 GB tier at 193.8 / 313.3 t/s. Two declared differences from the vLLM production above: it is a different checkpoint family (**Swift 1.5 fine-tune, not our base Qwen3.8-27B**) and a different engine (llama.cpp fork, not vLLM TP2). Registered as a candidate for (a) a later agentic-wave arm and (b) a production-replacement study for this node (vLLM currently ~100 t/s at 80K on the same pair). **Not evaluated yet, not deployed, and explicitly not part of the running agentic extension's arms**; a quality delta of Swift 1.5 vs the base checkpoint on the frozen fixtures is the open question.
+
+---
+
 ## Related Documentation
 
 - **Systemd / server config:** [`docs/systemd.md`](../docs/systemd.md)
