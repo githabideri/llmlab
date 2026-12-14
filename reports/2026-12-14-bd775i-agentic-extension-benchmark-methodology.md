@@ -41,8 +41,11 @@ Frozen artifacts, versioned and hashed, identical for all arms: system
 prompt, per-task instruction text, tool schemas, the workspace
 initialization tarball, checker code, and the history prefixes. A SHA-256
 hash tree over the whole frozen set (brief, harness, 12 task trees,
-8 prefix files, build scripts; 148 files) is the integrity anchor —
-root hash `bab06d55074d2bf33b3498eba9b803cf76a83c9b58502949c684c4b683a4c817`.
+8 prefix files, the five arm declarations, driver and build scripts;
+157 files) is the integrity anchor —
+root hash `c99363d33ffc7bce4b9a772d0a51b807211650a01a87a3d7d2b8de3219b2a8f3`.
+An earlier draft freeze (148 files, root `bab06d55…`) covered only the
+artifacts; the final pre-run freeze adds the arm declarations and drivers.
 
 Declared per arm and disclosed in the report rather than hidden: chat
 template, tool-call parser, reasoning/thinking configuration, sampling
