@@ -43,9 +43,9 @@ initialization tarball, checker code, and the history prefixes. A SHA-256
 hash tree over the whole frozen set (brief, harness, 12 task trees,
 8 prefix files, the five arm declarations, driver and build scripts;
 157 files) is the integrity anchor —
-root hash `c99363d33ffc7bce4b9a772d0a51b807211650a01a87a3d7d2b8de3219b2a8f3`.
-An earlier draft freeze (148 files, root `bab06d55…`) covered only the
-artifacts; the final pre-run freeze adds the arm declarations and drivers.
+root hash `4444516dfaf79954f67fb239936ef9631799ce8000c7b1a137e360fc449f0c7f`
+(the pre-run final freeze; two earlier draft freezes, 148 files and 157
+files respectively, were superseded before the first run).
 
 Declared per arm and disclosed in the report rather than hidden: chat
 template, tool-call parser, reasoning/thinking configuration, sampling
@@ -71,8 +71,12 @@ and after): `read_file`, `list_dir`, `write_file`, `replace` (exact
 single-occurrence match or it fails), `run` (allowlisted: `python3`
 without network/pip, `ls`, `cat`, `grep`, `diff`; cwd = workspace;
 stderr returned verbatim), and `finish(answer)` (the completion marker;
-everything after it is overshoot). No web, no stateful services. Every
-call and result is logged to a trajectory JSONL with timestamps.
+everything after it is overshoot). No web, no stateful services. The
+`run` tool executes in a disposable chroot sandbox that sees only the
+workspace; the interpreter is a single pinned store package
+(Python 3.14, one content-addressed build) used identically on both
+execution machines, so the tool surface is the same for every arm.
+Every call and result is logged to a trajectory JSONL with timestamps.
 
 ## The 12 tasks
 
