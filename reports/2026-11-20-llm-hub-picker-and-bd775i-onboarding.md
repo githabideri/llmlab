@@ -153,8 +153,8 @@ Two corrections, both about identity labels, both mine:
 
 The explanation in addendum 1 was wrong and is corrected: the estate's two
 sites do **not** share an address space. The two sites sit on separate
-private /24s (different 192.168.x prefixes; the actual subnets stay in the
-private estate inventory), so the address prefix is a
+private /24 subnets (the actual prefixes stay in the private estate
+inventory), so the address prefix is a
 perfectly good site signal. The actual error was an inverted map (one site's
 prefix was attributed to the other); the site values in the config
 and on the card were corrected against the estate's inventory and are right,
