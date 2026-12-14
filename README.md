@@ -40,7 +40,7 @@ The quants trade quality against context headroom; on the 12 GB boxes that trade
 - **Local model serving on consumer GPUs** — real inference performance and usability across dense, MoE, hybrid, and other architectures. Dense 27B-class models, small-active MoE, and hybrid SSM models are all in play; which one wins depends on the workload.
 - **Serving performance** — generation throughput (t/s), prompt processing (pp/s), latency, context growth, prefix caching, concurrency, and speculative decoding (MTP).
 - **Memory and placement** — quantization, VRAM residency, KV/compute buffers, PCIe traffic, and multi-GPU placement on heterogeneous cards ([guide](docs/multi-gpu-model-placement.md)).
-- **Agent workloads** — models evaluated doing multi-step tool work (search → fetch → analyze → file ops), which stresses context growth and prompt caching far beyond short synthetic prompts.
+- **Agent workloads** — models evaluated doing multi-step tool work (search → fetch → analyze → file ops), which stresses context growth and prompt caching far beyond short synthetic prompts. The 2026-12-14 [agentic extension benchmark](reports/2026-12-14-bd775i-agentic-extension-benchmark-methodology.md) is the standing form: 12 structured tasks, five local model configurations, hidden checkers, a common capability budget, and a controlled context-depth component.
 
 Numbers here come from both controlled benchmarks and live serving. Placement work measures PCIe traffic and memory residency alongside throughput, and repeated-prompt tests use unique nonces where cache reuse would distort the result — which is why numbers in this repo often differ from a typical `llama-bench` screenshot ([methodology](docs/benchmarks.md)).
 
