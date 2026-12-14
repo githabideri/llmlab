@@ -41,11 +41,17 @@ Frozen artifacts, versioned and hashed, identical for all arms: system
 prompt, per-task instruction text, tool schemas, the workspace
 initialization tarball, checker code, and the history prefixes. A SHA-256
 hash tree over the whole frozen set (brief, harness, 12 task trees,
-8 prefix files, the five arm declarations, driver and build scripts;
-157 files) is the integrity anchor —
-root hash `4444516dfaf79954f67fb239936ef9631799ce8000c7b1a137e360fc449f0c7f`
-(the pre-run final freeze; two earlier draft freezes, 148 files and 157
-files respectively, were superseded before the first run).
+8 prefix files, the five arm declarations, the 32-path sandbox
+manifest, driver and build scripts; 158 files) is the integrity
+anchor —
+root hash `2504c3a12acae6c69d4d1699b0f093f7afb24053e97d710c400e018cc1c27fd2`
+(version frozen-v2, the pre-run final freeze). Earlier draft freezes
+(148, 157 and 157 files) were superseded before the first run;
+frozen-v2 differs from the preceding 157-file freeze only in the
+harness (sandbox hardening) and the added sandbox manifest — every
+fixture, checker, reference, prefix, arm file and workspace tarball
+is byte-identical between them, and the golden self-check (reference
+solutions through the real checkers) passes against the final tree.
 
 Declared per arm and disclosed in the report rather than hidden: chat
 template, tool-call parser, reasoning/thinking configuration, sampling
@@ -73,8 +79,18 @@ without network/pip, `ls`, `cat`, `grep`, `diff`; cwd = workspace;
 stderr returned verbatim), and `finish(answer)` (the completion marker;
 everything after it is overshoot). No web, no stateful services. The
 `run` tool executes in a disposable chroot sandbox that sees only the
-workspace; the interpreter is a single pinned store package
-(Python 3.14, one content-addressed build) used identically on both
+workspace: the mount set is the workspace (`/ws`), the pinned
+interpreter tree (`/py`), a pinned 32-path store view (`/nix/store`,
+the content-addressed names are the integrity manifest, frozen in
+`store-paths.txt`), and the pinned `coreutils`/`gnugrep`/`diffutils`
+tool trees. No host system directory, no network (separate mount
+namespace). Every command — `python3` included — is routed through
+the pinned glibc loader of that store view; direct exec of store
+binaries proved intermittently broken on the Ubuntu relay host
+(mount-table state), while the explicit-loader invocation was stable
+across the whole authoring window on both execution machines, and it
+is the identical invocation everywhere. The interpreter is one
+content-addressed Python 3.14.7 build, copied bit-for-bit to both
 execution machines, so the tool surface is the same for every arm.
 Every call and result is logged to a trajectory JSONL with timestamps.
 
