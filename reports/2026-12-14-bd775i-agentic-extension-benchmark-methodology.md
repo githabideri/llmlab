@@ -44,7 +44,7 @@ hash tree over the whole frozen set (brief, harness, 12 task trees,
 8 prefix files, the five arm declarations, the 32-path sandbox
 manifest, driver and build scripts; 164 files) is the integrity
 anchor —
-root hash `74a96c1236e9a83889ab9b10ddfe1b94dcc2e8b870ca1877cc638a9c79293b69`
+root hash `205d0b4b59143e5f353d33296957cf1777e5466698fd1feb34a58a76bf435e3c`
 (version frozen-v3, the wave 1c freeze). Lineage: frozen-v1
 `c99363d3…` (148 files) → frozen-v2 `018d2051…` (158 files; harness
 sandbox hardening + sandbox manifest; **wave 1 ran on this freeze**) →
@@ -68,8 +68,13 @@ the last being the zone where the 0.1.76 engine aborted mid-prefill
 on 12-15, an abort for which the env lever its message suggested is
 **not present** in the 0.1.76 binary, verified by string scan; the
 mitigation is the probe gate plus a bounded 5xx retry inside the
-harness, logged in the trajectory). None of this changes what any arm
-sees or may do.
+harness, logged in the trajectory), and (3) absolute-path invocation
+of every external binary in the box-side scripts (a 12-15 incident:
+the node's /usr/bin is empty and transient systemd units resolve only
+the systemd store directory, so a bare `curl` in the readiness wait
+polls forever; the first launch of the box driver was stopped and
+restarted on the absolute-path tree). None of this changes what any
+arm sees or may do.
 
 Declared per arm and disclosed in the report rather than hidden: chat
 template, tool-call parser, reasoning/thinking configuration, sampling
