@@ -44,7 +44,7 @@ hash tree over the whole frozen set (brief, harness, 12 task trees,
 8 prefix files, the five arm declarations, the 32-path sandbox
 manifest, driver and build scripts; 158 files) is the integrity
 anchor —
-root hash `47ca0d67a726cd35412395edb34efe70887a41143dd966f96fbdc71b65de878d`
+root hash `018d20516796006e831503b949dee84e0d7e8bc3ac3a612cf10f0579d74d41a1`
 (version frozen-v2, the pre-run final freeze). Earlier draft freezes
 (148, 157 and 157 files) were superseded before the first run;
 frozen-v2 differs from the preceding 157-file freeze only in the
