@@ -42,16 +42,34 @@ prompt, per-task instruction text, tool schemas, the workspace
 initialization tarball, checker code, and the history prefixes. A SHA-256
 hash tree over the whole frozen set (brief, harness, 12 task trees,
 8 prefix files, the five arm declarations, the 32-path sandbox
-manifest, driver and build scripts; 158 files) is the integrity
+manifest, driver and build scripts; 164 files) is the integrity
 anchor —
-root hash `018d20516796006e831503b949dee84e0d7e8bc3ac3a612cf10f0579d74d41a1`
-(version frozen-v2, the pre-run final freeze). Earlier draft freezes
-(148, 157 and 157 files) were superseded before the first run;
-frozen-v2 differs from the preceding 157-file freeze only in the
-harness (sandbox hardening) and the added sandbox manifest — every
-fixture, checker, reference, prefix, arm file and workspace tarball
-is byte-identical between them, and the golden self-check (reference
-solutions through the real checkers) passes against the final tree.
+root hash `74a96c1236e9a83889ab9b10ddfe1b94dcc2e8b870ca1877cc638a9c79293b69`
+(version frozen-v3, the wave 1c freeze). Lineage: frozen-v1
+`c99363d3…` (148 files) → frozen-v2 `018d2051…` (158 files; harness
+sandbox hardening + sandbox manifest; **wave 1 ran on this freeze**) →
+frozen-v3 (this report). In every freeze transition the 12 task trees,
+all checkers, all references and all workspace tarballs are
+byte-identical; the changes between v2 and v3 are (1) the four
+history-prefix pairs, regenerated because the first generation was
+sized from an uncalibrated cycle count and measured 39-66K / 156-264K
+tokens (Qwen4 tokenizer) against the ~32K/~128K targets — the new
+generation is sized from a per-task quadratic fit of measured token
+counts (27B tokenizer: 13.5-28.5K h32, 54.1-123.4K h128; all fit the
+256K-class windows with margin), and (2) execution machinery only:
+the wave driver now arms and **verifies** the node watchdog (unit
+active plus a journal ARMED line for the exact deadline, else abort —
+a 12-15 incident showed a watchdog that was "armed" by a broken
+launch path and never existed), runs every script (pre-start,
+restore, probes, driver) as an ephemeral systemd unit with an outer
+timeout, and gates each box arm behind three pre-start probes
+(12-token generation, ~30K-token prefill, window-minus-24K prefill —
+the last being the zone where the 0.1.76 engine aborted mid-prefill
+on 12-15, an abort for which the env lever its message suggested is
+**not present** in the 0.1.76 binary, verified by string scan; the
+mitigation is the probe gate plus a bounded 5xx retry inside the
+harness, logged in the trajectory). None of this changes what any arm
+sees or may do.
 
 Declared per arm and disclosed in the report rather than hidden: chat
 template, tool-call parser, reasoning/thinking configuration, sampling
@@ -121,11 +139,13 @@ recorded out-of-scope change.
 A 20-call session can occupy 8K tokens, so tool-call depth and occupied
 context are separate variables. Four sensitive tasks (T2, T5, T6, T12)
 run under three history conditions with identical fixed prefixes across
-all arms: fresh (wave 1 itself), ~32K, and ~128K accumulated context.
-The prefixes are realistic constructed session history — earlier failed
-attempts, standing constraints, relevant evidence, and distractors from
-adjacent tasks; they are scenario material, not needle-in-haystack
-retrieval — and are part of the frozen hash set. Naturally accumulated
+all arms: fresh (wave 1 itself), ~32K (nominal), and ~128K (nominal);
+the frozen prefix files measure 13.5-28.5K and 54.1-123.4K tokens
+(27B tokenizer) respectively, and the report discloses the per-task
+measured sizes. The prefixes are realistic constructed session history
+— earlier failed attempts, standing constraints, relevant evidence, and
+distractors from adjacent tasks; they are scenario material, not
+needle-in-haystack retrieval — and are part of the frozen hash set. Naturally accumulated
 history is measured separately from the trajectory (tokens occupied at
 each step), so the report separates "did the task fail at depth X" from
 "how many calls did it take." This is the component that matters for
@@ -163,9 +183,14 @@ Box-exclusive GPU windows for the BD775i arms (the node's production
 serve stopped during those windows, restored and byte-verified between;
 after any stop the GPU is verified empty and any orphan process is
 killed by verified command line — the engine in question double-forks).
-Arm A runs concurrently from a separate machine on the vLLM node. A
-per-window watchdog arms each window; the storage floor on the node is
-25 GiB and the fixtures/trajectories are small by construction.
+All five arms are launched from the node itself; arm A is pure network
+calls to the vLLM node's 27B and runs concurrently with the GPU
+windows. One node watchdog (operator script, 90 s cycle, 1800 s
+heartbeat staleness, deadline stop) is armed **and verified** — unit
+active plus journal ARMED line — before the first production stop, and
+verified disarmed after the last window; a wave that cannot verify
+its watchdog does not run. The storage floor on the node is 25 GiB and
+the fixtures/trajectories are small by construction.
 
 ## What this does and does not claim
 
