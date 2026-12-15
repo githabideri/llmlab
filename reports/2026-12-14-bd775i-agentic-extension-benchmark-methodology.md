@@ -44,11 +44,13 @@ hash tree over the whole frozen set (brief, harness, 12 task trees,
 8 prefix files, the five arm declarations, the 32-path sandbox
 manifest, driver and build scripts; 164 files) is the integrity
 anchor —
-root hash `205d0b4b59143e5f353d33296957cf1777e5466698fd1feb34a58a76bf435e3c`
-(version frozen-v3, the wave 1c freeze). Lineage: frozen-v1
+root hash `5cd05a103acc9442b313cf730baa01ded3bd93f1f678de7faebbc515ae6ab407`
+(the wave 1c execution freeze, 164 files). Lineage: frozen-v1
 `c99363d3…` (148 files) → frozen-v2 `018d2051…` (158 files; harness
 sandbox hardening + sandbox manifest; **wave 1 ran on this freeze**) →
-frozen-v3 (this report). In every freeze transition the 12 task trees,
+frozen-v3 `205d0b4b…` (history-prefix regeneration) → the 1c execution
+chain `46e88974…` → `5836c633…` → `22135fdd…` → `802acdbb…` →
+`3581d8d9…` → `ac6ffe71…` → `d8b75f18…` → `5cd05a10…` (this). In every freeze transition the 12 task trees,
 all checkers, all references and all workspace tarballs are
 byte-identical; the changes between v2 and v3 are (1) the four
 history-prefix pairs, regenerated because the first generation was
@@ -73,8 +75,23 @@ of every external binary in the box-side scripts (a 12-15 incident:
 the node's /usr/bin is empty and transient systemd units resolve only
 the systemd store directory, so a bare `curl` in the readiness wait
 polls forever; the first launch of the box driver was stopped and
-restarted on the absolute-path tree). None of this changes what any
-arm sees or may do.
+restarted on the absolute-path tree). The 1c execution chain added four
+more machinery-only fixes, all identical for every arm: the per-arm
+serve runs as its own systemd unit (a serve launched inside the
+pre-start unit's cgroup is SIGTERM'd when that unit exits, which is
+how the first real cells of 12-15 got connection-refused); the
+harness writes an infra-error result file on a dead-end API failure
+and the driver retries such cells twice with a 60 s pause for the
+engine to revive; the deep pre-start probe is capped at 200,000
+tokens (covering the 128k condition plus margin) instead of the full
+window minus 24K; and the short probe's size gate accepts up to 6x
+for targets of 64 tokens or less, because 0.1.62's larger fixed system
+template pins its 12-token short prompt at ~66 tokens no matter how
+small the content gets (the short probe proves generation and GPU use;
+the mid and deep probes carry the size discipline). An arm whose deep
+probe fails is recorded as h32-only: its h128 cells are written as
+not-run stubs (a measured event), the engine is revived, and the h32
+cells run. None of this changes what any arm sees or may do.
 
 Declared per arm and disclosed in the report rather than hidden: chat
 template, tool-call parser, reasoning/thinking configuration, sampling

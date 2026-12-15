@@ -71,8 +71,11 @@ Against Qwen3.8-27B (the fleet's primary dense driver) the vendor 12-benchmark c
 
 - **2026-12-14 (evening, candidate registration, unmeasured):** llamAmpere v0.9.0.3 (commit b4616a8, a llama.cpp-mainline fork with `sm_86` kernels, SJ-KVaRN 4-bit KV and Dynamic Tiered KV) published **101.0 t/s decode / 2,262 t/s prefill at ~100K** for a 3.5 bpw (15.51 GB) quant on a 12 GB RTX 3060 (`12qwen4` preset). The preset (read from the source) includes built-in MTP kept on GPU, 4-bit KV, tiered KV and a VRAM expert cache, on weights different from ours — same family of numbers as the long-open 59.45 t/s reference. Queued as a later-wave candidate on the 12 GB node with an exact-mode control (no drafter, q8_0 KV, captured runtime settings) once the current agentic extension finishes; its n-gram retrieval is a different mechanism from the Strata engram, so any comparison declares all differing variables at once. No downloads, no arm changes.
 
+- **2026-12-15 (agentic extension benchmark, waves 1 and 1c, measured):** the frozen 12-task benchmark [methodology](../reports/2026-12-14-bd775i-agentic-extension-benchmark-methodology.md) ran on this node with the production 0.1.76 serve (three config arms) plus the 0.1.62 control and the 27B reference arm: **41/60 wave-1 cells pass (68%)**; one 0.1.76 config arm (B) fails T08 on the tool budget where the 27B arm passes; the three all-arm failures are T01/T02/T07, with T02 the designed trap that also stays unsolved under both history conditions in wave 1c (16/20 h32 cells pass; T06 shows history doing harm two different ways on the 27B arm). Measured on the 12 GB card: the engine aborts a 200K-token prompt on 0.1.76 and 0.1.62 alike (24.7K mid passes, auto-revive under 5 s), so the 128K history condition was not runnable on this node (recorded as not-run, not a model failure). [Results](../reports/2026-12-15-bd775i-agentic-extension-results.md).
+
 ## Links
 
+- [2026-12-15: agentic extension benchmark waves 1 and 1c](../reports/2026-12-15-bd775i-agentic-extension-results.md)
 - [2026-12-13: the 96 GB upgrade and the Qwen4 deployment](../reports/2026-12-13-bd775i-96gb-qwen4-deployment.md)
 - [Hardware profile: BD775i SE](../docs/hardware/bd775i.md) · [Strata semantics and supply chain](../docs/strata.md)
 - Predecessor card: [Qwen3.6-35B-A3B](qwen3.6-35b-a3b.md)
