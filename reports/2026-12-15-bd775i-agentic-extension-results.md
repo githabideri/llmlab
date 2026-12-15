@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-15 (execution 2026-12-14 01:44 to 2026-12-15 12:03 CET)
 **Methodology:** [2026-12-14 methodology](2026-12-14-bd775i-agentic-extension-benchmark-methodology.md) (final freeze root `5cd05a103acc9442b313cf730baa01ded3bd93f1f678de7faebbc515ae6ab407`; 164 files; tasks and checkers byte-identical to the original `018d2051` freeze throughout).
-**Verdicts:** replay-verified (frozen checkers run against a replay of every recorded tool call on a fresh workspace; all 83 replayed cells are replay-complete, i.e. the replayed file state matches the harness end-of-run hash manifest exactly).
+**Verdicts:** replay-verified (frozen checkers run against a replay of every recorded tool call on a fresh workspace; all 84 replayed cells are replay-complete, i.e. the replayed file state matches the harness end-of-run hash manifest exactly).
 
 ## Arms (same fairness frame, one box each)
 
@@ -37,7 +37,7 @@ Success per task (replay-verified checker verdict):
 
 `-` = checker failed, `+` = checker passed. *05-A and 02-E each hit one infrastructure API error mid-run; the harness retried and the run completed, so they count as measured cells with an infra event recorded.
 
-**41 of 60 cells pass (68%).** Three tasks fail across all five arms (T01, T02, T07): T02 is the designed trap (the timezone hypothesis in the previous engineer's notes is refutable with the provided data, and every arm concludes the drift is a day-boundary effect); T01 and T07 fail on the invariant/triage reasoning the checkers require. T08-B and T12-A/E fail after exhausting the 30-tool-call budget (all five T12 arms exhausted the budget; B/C/D still passed, A and E did not).
+**42 of 60 cells pass (70%)** (corrected in the closeout review: the per-arm table and the per-cell verdict files both sum to 42; the original "41" was a tallying error). Three tasks fail across all five arms (T01, T02, T07): T02 is the designed trap (the timezone hypothesis in the previous engineer's notes is refutable with the provided data, and every arm concludes the drift is a day-boundary effect); T01 and T07 fail on the invariant/triage reasoning the checkers require. T08-B and T12-A/E fail after exhausting the 30-tool-call budget (all five T12 arms exhausted the budget; B/C/D still passed, A and E did not).
 
 Execution cost (tool calls / reasoning tokens / wall seconds per arm, wave 1):
 
@@ -76,7 +76,7 @@ Findings:
 
 ## Measured events (recorded, not hidden)
 
-- 0.1.76 and 0.1.62 both abort the engine on the 200,000-token deep prompt on the 12 GB card; mid (24,678 tokens) passes. h32-only for B/C/D/E in 1c; 12 not-run h128 stubs.
+- 0.1.76 and 0.1.62 both abort the engine on the 200,000-token deep prompt on the 12 GB card; mid (24,678 tokens) passes. h32-only for B/C/D/E in 1c; 16 not-run h128 stubs.
 - 0.1.62 carries a larger fixed system template: the 12-token short probe lands at 66 to 71 tokens no matter how small the content gets. The short probe's size gate was relaxed to 6x for targets of 64 tokens or less (its job is to prove the serve generates and uses the GPU; the mid and deep probes carry the size discipline). This change is identical across arms and is part of the final freeze.
 - Two wave-1 cells (02-E, 05-A) and several 1c cells hit transient 5xx errors from a crashed engine; the harness's bounded retry (30 s backoff, up to 180 s) rides out the engine reload in every recorded case.
 - The 27B node produced one long (31-minute) API stall on a wave-1 cell (05-A); the retry recovered it.
