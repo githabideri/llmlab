@@ -395,6 +395,24 @@ Exposed to Prometheus as `hub_vision_route_available`,
 `hub_vision_state_age_seconds` and `hub_vision_routes_total` (the last
 incremented per advisor call, per chosen endpoint).
 
+### Residency authority for auxiliary consumers (2026-12-18, proposed)
+
+An operational incident showed that the advisor path is safe but the
+consumer-side **static emergency fallback** is not: on a `--models-max 1`
+router, a fallback request naming a non-resident (even vision-capable) model
+is a destructive load command, and it evicted the model a 110K-token agent
+session was using. The proposed hardening: auxiliary consumers (vision
+description, embeddings, summarization) get a **server-enforced resident-only
+admission contract at the mux** (admit if resident, structured rejection
+otherwise, never implicitly load, reservation held for the request's
+lifetime), a three-state capability model (supported / unsupported / unknown,
+only supported eligible), and scoped credentials separate from the
+administrative token. Ordinary agent sessions keep their existing switching
+policy. Full design, incident analysis and acceptance criteria:
+[design/auxiliary-inference-residency.md](design/auxiliary-inference-residency.md).
+Status: **proposed**; the only deployed change so far is a retargeted consumer
+fallback (a config mitigation, not enforcement).
+
 ### Auth model
 
 - **Agents/CLI**: master Bearer token (one file, `chmod 600`).
@@ -694,6 +712,7 @@ Server names and descriptions in the screenshots are redacted.
 | `llm-hub.py` | the hub (poller + HTTP API + vision advisor + Prometheus export + UI server) |
 | `vision_routing.py` | the vision-routing policy (pure module: eligibility, capacity classes, ordering) |
 | `test_vision_routing.py` | unit tests for the vision policy (stdlib `unittest`, no network) |
+| `design/auxiliary-inference-residency.md` | ADR-style design: resident-only admission for auxiliary consumers (proposed, 2026-12-18) |
 | `gpu-sidecar.py` | per-GPU-host `nvidia-smi` → JSON sidecar (the hub polls it) |
 | `ui/index.html` | the web UI (single file, no build step, no framework) |
 | `config.example.json` | config template |

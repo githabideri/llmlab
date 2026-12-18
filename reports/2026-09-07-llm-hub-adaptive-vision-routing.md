@@ -351,3 +351,10 @@ Verification level of this report's claims: fleet numbers **measured live**
 (stdlib unittest, 8 acceptance cases) but **not yet deployed** to the running
 hub — deployment is a separate, deliberate step (ansible role + config update
 on the private side).
+
+> **Update (2026-12-18):** the static emergency fallback this brief retains in
+> the consumer contract proved to be the unsafe path in a live incident: a
+> fallback request naming a non-resident model triggered a destructive
+> load/evict oscillation on an exclusive-card router. The advisor architecture
+> stands; the fallback exception is hardened in
+> [hub/design/auxiliary-inference-residency.md](../hub/design/auxiliary-inference-residency.md).
