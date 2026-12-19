@@ -1593,7 +1593,10 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             self._ui("index.html", "text/html; charset=utf-8")
         elif path.startswith("/ui/"):
-            self._ui(path[4:], "application/octet-stream")
+            rel = path[4:]
+            ctype = ("text/html; charset=utf-8" if rel.endswith(".html")
+                     else "application/octet-stream")
+            self._ui(rel, ctype)
         elif path == "/api/servers":
             if not self._authed():
                 return self._send(401, {"error": "unauthorized"})
