@@ -59,6 +59,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import vision_routing  # pure policy module, same directory (underscore: importable)
+import ctx as ctxmod       # context & cache telemetry (2026-12-19 restoration)
+import gpuown as gpuownmod  # GPU ownership monitor (2026-12-19 restoration)
 
 CONFIG_PATH = os.environ.get("LLM_HUB_CONFIG", "/etc/llm-hub/config.json")
 TOKEN_PATH = os.environ.get("LLM_HUB_TOKEN", "/etc/llm-hub/token")
@@ -122,6 +124,11 @@ CONFIG = {}
 TOKEN = ""
 NO_AUTH = False
 last_tick = None                    # poller heartbeat (API-visible)
+# Optional per-server telemetry modules (2026-12-19 restoration): built in
+# load_config() only for servers that opt in via ctx_telemetry / gpu_ownership.
+# Populated after SERVERS so they can read the same server cfg dicts.
+CTX_TELE = {}
+GPUOWN = {}
 
 # Vision advisor: decisions served via GET /api/vision/route (counter only —
 # the decision itself is recomputed on demand, stateless).
@@ -317,6 +324,24 @@ def parse_engine_json(text):
     }
 
 
+def _stash_engine_dash(body):
+    """If a /metrics body is an engine JSON dashboard, return it as the raw
+    parsed object (for the ctx telemetry module) with a fetch timestamp; else
+    None. Kept separate from parse_engine_json because the ctx module needs
+    the raw live/slots/conversation-cache document, not the prom-mapped
+    counters. A parse failure or a non-dashboard body is a clean None.
+    """
+    if not body:
+        return None
+    try:
+        obj = json.loads(body)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not ctxmod._is_dashboard(obj):
+        return None
+    return {"obj": obj, "ts": time.time()}
+
+
 def parse_buckets(text):
     """{hist_base_name: {le: cumulative_count}} for every *_bucket series,
     summed across the other labels (engine, model_name)."""
@@ -509,6 +534,9 @@ class Server:
         self.site = cfg.get("site", "")            # UI identity chip (optional)
         self.capacity = cfg.get("capacity")        # measured VRAM bar (optional)
         self.switch = None            # in-flight mux profile switch (optional)
+        self.last_engine_dash = None  # {obj, ts}: the engine's raw JSON
+        # dashboard as last fetched through the mux (ctx telemetry source;
+        # None = the upstream does not serve one)
         self.model_hints = cfg.get("models", {})   # per-model ctx/desc hints
         self.sidecar_url = cfg.get("sidecar")     # per-server override
         # per-model opt-in list: which model ids get the dual-clock stall
@@ -1156,6 +1184,10 @@ class Server:
                 p = parse_engine_json(mt) if mt else None
                 if p is None:
                     p = parse_prom(mt) if mt else None
+                # ctx telemetry rides on this exact fetch: stash the raw
+                # dashboard (no extra request; a mux that serves a dashboard
+                # for its active engine is the whole dependency)
+                self.last_engine_dash = _stash_engine_dash(mt)
             fetched.append((mid, loaded, p, m))
         with self._lock:
             # prune ghost rows: models absent from both the upstream roster
@@ -1584,6 +1616,20 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._send(401, {"error": "unauthorized"})
             self._vision_route()
+        elif path.startswith("/api/ctx/"):
+            if not self._authed():
+                return self._send(401, {"error": "unauthorized"})
+            c = CTX_TELE.get(path[len("/api/ctx/"):])
+            if c is None:
+                return self._send(404, {"error": "no ctx telemetry for that server"})
+            self._send(200, c.api(time.time()))
+        elif path.startswith("/api/gpuown/"):
+            if not self._authed():
+                return self._send(401, {"error": "unauthorized"})
+            g = GPUOWN.get(path[len("/api/gpuown/"):])
+            if g is None:
+                return self._send(404, {"error": "no gpu_ownership for that server"})
+            self._send(200, g.api(time.time()))
         elif path == "/auth":
             self._send(200 if self._authed() else 401, {"ok": self._authed()})
         elif path == "/metrics":
@@ -1591,9 +1637,24 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/health":
             now = time.time()
             age = None if last_tick is None else now - last_tick
+            # module health (2026-12-19): the deploy pipeline asserts these
+            # so a future hub update can never silently drop a telemetry
+            # module again — absence from this map is a hard failure, not
+            # a quiet gap. ok = a fresh tick within the module's own clock.
+            modules = {}
+            if CTX_TELE:
+                modules["ctx"] = {
+                    n: {"ok": 1 if c.ok else 0}
+                    for n, c in CTX_TELE.items()}
+            if GPUOWN:
+                modules["gpuown"] = {
+                    n: {"ok": 1 if g.ok else 0,
+                        "verdict": g.state.get("verdict")}
+                    for n, g in GPUOWN.items()}
             self._send(200, {"ok": age is not None and age < 30,
                              "poll_tick": last_tick,
                              "poll_age_s": round(age, 1) if age is not None else None,
+                             "modules": modules,
                              "ts": now, "servers": len(SERVERS)})
         else:
             self._send(404, {"error": "not found"})
@@ -1618,6 +1679,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True},
                                   extra=[("Set-Cookie", _session_cookie())])
             return self._send(401, {"error": "bad token"})
+
+        if path.startswith("/api/ctx/"):
+            if not self._authed():
+                return self._send(401, {"error": "unauthorized"})
+            c = CTX_TELE.get(path[len("/api/ctx/"):])
+            if c is None:
+                return self._send(404, {"error": "no ctx telemetry for that server"})
+            op = payload.get("op")
+            lid = payload.get("logical_id")
+            if op == "register":
+                e = c.register_session(lid, label=payload.get("label"),
+                                        fingerprint=payload.get("fingerprint"),
+                                        slot=payload.get("slot"))
+                self._audit("ctx register", f"{c.name}/{lid}", 200)
+                return self._send(200, {"ok": True, "session": e})
+            if op == "delete":
+                ok = c.delete_session(lid)
+                self._audit("ctx delete", f"{c.name}/{lid}", 200 if ok else 404)
+                return self._send(200 if ok else 404, {"ok": ok})
+            return self._send(400, {"error": "op must be register or delete"})
 
         if path in ("/api/models/load", "/api/models/unload"):
             if not self._authed():
@@ -1911,6 +1992,20 @@ def prom_text():
         for (sv, md), n in sorted(VISION_ROUTES_TOTAL.items()):
             L.append(f'hub_vision_routes_total'
                      f'{{server="{sv}",model="{md}"}} {n}')
+    # Optional telemetry modules (2026-12-19 restoration). Each block is
+    # self-contained (its own HELP/TYPE + series) and must be able to fail
+    # without taking /metrics down: a telemetry bug degrades to a comment,
+    # never a 500 (the 11-18 crash-loop lesson).
+    for _c in CTX_TELE.values():
+        try:
+            L.append(_c.prom_block(now))
+        except Exception as _e:
+            L.append(f"# ctx telemetry block failed for {_c.name}: {_e}")
+    for _g in GPUOWN.values():
+        try:
+            L.append(_g.prom_block(now))
+        except Exception as _e:
+            L.append(f"# gpuown block failed for {_g.name}: {_e}")
     L.append("# generated " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     return "\n".join(L) + "\n"
 
@@ -2002,7 +2097,24 @@ def poller():
                         s.poll(now)
                         s.poll_gpus(now)
                     except Exception as e:
-                        s.last_err = f"poller exception: {e}"[:200]
+                        s.last_err = f"poller exception: {e}"
+                    # optional telemetry modules ride this same tick: ctx
+                    # re-reads the dashboard the poll just fetched (no extra
+                    # network), gpuown keeps its own 60 s ssh clock.
+                    # Failures are contained: a module bug must never take
+                    # the fleet poller down (the 11-18 crash-loop lesson).
+                    _ct = CTX_TELE.get(s.name)
+                    if _ct is not None:
+                        try:
+                            _ct.tick(now, s)
+                        except Exception as _e:
+                            s.last_err = (f"ctx telemetry: {_e}")[:200]
+                    _go = GPUOWN.get(s.name)
+                    if _go is not None:
+                        try:
+                            _go.tick(now)
+                        except Exception as _e:
+                            s.last_err = (f"gpuown: {_e}")[:200][:200]
                 tgen_sum = sum(m.get("tgen") or 0 for m in s.models.values())
                 # sparkline pp lane: llama.cpp child-clock rate (continuous
                 # during a prefill). vLLM: the PHASE-CLOCK speed of the last
@@ -2093,6 +2205,14 @@ def load_config():
             print("  - " + e, file=sys.stderr)
         sys.exit(1)
     SERVERS = [Server(c) for c in CONFIG.get("servers", [])]
+    # ctx / gpuown telemetry: opt-in per server, read-only, same process.
+    # Built after SERVERS (the mux-json ctx source rides on the Server's
+    # own /metrics fetch; gpuown runs its own bounded ssh on its own clock).
+    global CTX_TELE, GPUOWN
+    CTX_TELE = {c["name"]: ctxmod.CtxTelemetry(c)
+               for c in CONFIG.get("servers", []) if c.get("ctx_telemetry")}
+    GPUOWN = {c["name"]: gpuownmod.GpuOwnership(c)
+              for c in CONFIG.get("servers", []) if c.get("gpu_ownership")}
     # gpu_sidecars list (name -> url) overrides per-server "sidecar" keys
     for sc in CONFIG.get("gpu_sidecars", []):
         s = next((x for x in SERVERS if x.name == sc.get("server")), None)

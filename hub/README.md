@@ -283,6 +283,9 @@ red cards.
 | `GET /api/servers` | token/cookie | full fleet JSON (UI + agents) |
 | `GET /api/models` | token/cookie | flat model list with server attribution (agents) |
 | `GET /api/vision/route` | token/cookie | advisor: best vision endpoint for an upcoming multimodal request (read-only) |
+| `GET /api/ctx/<server>` | token/cookie | context & cache telemetry for a server's engine (read-only; every reading carries an authoritative / stale / unavailable `data_quality` class) |
+| `POST /api/ctx/<server>` | token/cookie | `{op: register|delete, logical_id, …}` — session registry for the context cache (audited) |
+| `GET /api/gpuown/<server>` | token/cookie | GPU-ownership monitor for a box (read-only; verdict consistent / mismatch / clean / unknown) |
 | `POST /api/models/load` | token/cookie | `{server, model}` → fires upstream `POST /models/load`; waits 2 s for a verdict (reports the 200/4xx as-is) and otherwise answers 202 `accepted` — the action runs upstream, state polling is authoritative |
 | `POST /api/models/unload` | token/cookie | same, unload |
 | `POST /auth` | Bearer master token | exchange token for 7-day session cookie |
@@ -412,6 +415,74 @@ policy. Full design, incident analysis and acceptance criteria:
 [design/auxiliary-inference-residency.md](design/auxiliary-inference-residency.md).
 Status: **proposed**; the only deployed change so far is a retargeted consumer
 fallback (a config mitigation, not enforcement).
+
+### Context & cache telemetry (`/api/ctx`) and GPU ownership (`/api/gpuown`) — 2026-12-19 restoration
+
+Two read-only telemetry modules, both opt-in per server, both restored into
+the hub source on 2026-12-19 (they previously lived as post-deploy patches on
+the deployment box and were silently lost by the next clean deploy; the
+`/health` module map below is the mechanical guard against that recurring).
+
+**Context & cache telemetry** (`ctx_telemetry` in config, `hub/ctx.py`) makes
+the *logical* state of a Strata engine's shared-KV pool visible: per-slot
+held tokens (reservations), running / queued / waiting, the parked
+conversation-cache (slots, bytes), and phase-aware stall detection (a wedge
+is a first-class measured state, with the 2026-11-17 8-hour wedged-prefill
+incident as the design driver). Two source modes: `mux-json` (default) rides
+on the hub's existing `/metrics` poll of the mux — zero additional network
+access; `direct` polls the engine's native endpoints (kept for engines the
+hub does not front with a dashboard).
+
+The module enforces two honesty rules: **reservations are not occupancy**
+(prefix copy-on-write lets the sum of per-slot held tokens exceed the
+physical pool, so held tokens are reported under that name and no physical
+KV-utilization ratio is derived from them — vLLM's real pool occupancy stays
+the hub's own `hub_model_kv_*` series), and **missing data is never
+substituted with zero** (a stale reading keeps its last value with an age and
+is *suppressed* as a gauge while stale, exactly like the hub's GPU series).
+Every reading is classed authoritative / stale / unavailable and those
+classes are exposed both in the API `data_quality` block and in the
+`hub_ctx_source_ok` / `hub_ctx_source_age_s` gauges.
+
+The `GET /api/ctx/<server>` response shape is backward-compatible with the
+pre-11-17 consumers: `data_quality.slots.class == "authoritative"` with a
+non-empty `slots` list is the contract a campaign gate script keys on.
+
+**GPU ownership monitor** (`gpu_ownership` in config, `hub/gpuown.py`) answers
+one question per box, on a 60 s bounded-ssh clock: *who is resident on the
+GPUs, and is it what we expect?* Expected means the configured production
+unit's processes (matched by **cgroup membership**, not just the MainPID —
+a serving engine's GPU worker is usually a child of the unit's main
+process) or an explicitly armed campaign window (a marker file). Verdicts:
+`consistent`, `mismatch` (an unexpected process holds VRAM, or the production
+unit is active with no GPU process — a first-class alert appended to the
+event stream with PID, cgroup, start time, VRAM and the mux's loaded models),
+`clean`, and `unknown` (source silent — the last good state is kept and the
+staleness is exposed, never reported as a fresh clean). Per the owner decision
+that follows the 2026-11-18 incident (an on-demand worker held a box's GPUs
+for ~9 hours, invisible to the hub, inside a 13-hour outage), the module is
+**detect / alert / record only**: it never kills, restarts or otherwise
+touches inference.
+
+Both modules are built in `load_config()` only for servers that opt in, are
+fed by the existing per-server poll thread, and are failure-contained: a
+module bug degrades to a Prometheus comment line and a `/health` `ok: 0`, it
+cannot take the fleet poller or `/metrics` down.
+
+**The `/health` module map** (the anti-silent-loss gate). `GET /health`
+now carries a `modules` object: `ctx` and `gpuown`, each mapping server name
+to `{ok, …}`. The deploy pipeline asserts that every server that *declares*
+`ctx_telemetry` / `gpu_ownership` in config appears in that map with `ok: 1`
+within the module's own freshness window after a restart. A hub update that
+drops a module's construction therefore fails the deploy gate instead of
+disappearing quietly.
+
+Prometheus: `hub_ctx_source_ok`, `hub_ctx_source_age_s`, `hub_ctx_pool_cells`,
+`hub_ctx_slot_held_tokens{slot=}`, `hub_ctx_slot_state{slot=,state=}`,
+`hub_ctx_slot_no_progress_s`, `hub_ctx_slot_stall_suspicion`, `hub_ctx_running`,
+`hub_ctx_queued`, `hub_ctx_waiting`, `hub_ctx_parked_slots`, `hub_ctx_parked_bytes`,
+`hub_ctx_session{session=,residency=}`; and `hub_gpuown_mismatch{name=}`,
+`hub_gpuown_staleness_seconds{name=}`, `hub_gpuown_verdict{name=,verdict=}`.
 
 ### Auth model
 
@@ -712,6 +783,10 @@ Server names and descriptions in the screenshots are redacted.
 | `llm-hub.py` | the hub (poller + HTTP API + vision advisor + Prometheus export + UI server) |
 | `vision_routing.py` | the vision-routing policy (pure module: eligibility, capacity classes, ordering) |
 | `test_vision_routing.py` | unit tests for the vision policy (stdlib `unittest`, no network) |
+| `ctx.py` | context & cache telemetry module (read-only; mux-json / direct source modes) |
+| `gpuown.py` | GPU-ownership monitor (read-only, detect/alert/record only) |
+| `test_gpuown.py` | unit tests for the ownership monitor (fake bounded-ssh, stdlib `unittest`) |
+| `test_module_restore.py` | regression guard: config-declared telemetry modules must build and surface in `/health` + `/metrics` (the anti-silent-loss gate) |
 | `design/auxiliary-inference-residency.md` | ADR-style design: resident-only admission for auxiliary consumers (proposed, 2026-12-18) |
 | `gpu-sidecar.py` | per-GPU-host `nvidia-smi` → JSON sidecar (the hub polls it) |
 | `ui/index.html` | the web UI (single file, no build step, no framework) |
