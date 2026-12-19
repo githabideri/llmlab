@@ -2001,11 +2001,11 @@ def prom_text():
             L.append(_c.prom_block(now))
         except Exception as _e:
             L.append(f"# ctx telemetry block failed for {_c.name}: {_e}")
-    for _g in GPUOWN.values():
+    for _go in GPUOWN.values():
         try:
-            L.append(_g.prom_block(now))
+            L.append(_go.prom_block(now))
         except Exception as _e:
-            L.append(f"# gpuown block failed for {_g.name}: {_e}")
+            L.append(f"# gpuown block failed for {_go.name}: {_e}")
     L.append("# generated " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     return "\n".join(L) + "\n"
 

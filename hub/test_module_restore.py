@@ -125,6 +125,30 @@ class TestModuleRestore(unittest.TestCase):
             if line.startswith("hub_ctx_"):
                 self.assertNotIn("utilization", line)
 
+    def test_prom_text_does_not_shadow_module_helpers(self):
+        # Regression for the 2026-12-19 smoke failure: the gpuown loop
+        # `for _g in GPUOWN.values()` rebound the module-level `_g` gauge
+        # helper. That makes Python treat `_g` as LOCAL to prom_text, so every
+        # fleet-gauge `_g(...)` call (the GPU block at the top of the function,
+        # hit by any server that has gpus) raised UnboundLocalError — breaking
+        # the ENTIRE /metrics endpoint, not just the telemetry block. The
+        # earlier block-level test missed it because its fixture server had no
+        # gpus/models, so no `_g(...)` call ever ran. A telemetry addition must
+        # never rebind a module-level helper name inside prom_text.
+        import ast
+        src = open(os.path.join(HERE, "llm-hub.py")).read()
+        tree = ast.parse(src)
+        pdef = next(n for n in ast.walk(tree)
+                    if isinstance(n, ast.FunctionDef) and n.name == "prom_text")
+        module_fns = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+        rebound = {n.id for n in ast.walk(pdef)
+                   if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+                   and n.id in module_fns}
+        self.assertEqual(rebound, set(),
+                         "prom_text rebinds module-level helper(s) %r (e.g. a "
+                         "`for _g in ...` loop) — that makes them local and "
+                         "breaks every earlier /metrics gauge call" % sorted(rebound))
+
     def test_ctx_api_before_first_tick(self):
         # a scrape of /api/ctx before any engine reading must return an
         # honest "unavailable" data_quality, never a 500 (the 2026-12-19
