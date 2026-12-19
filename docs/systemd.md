@@ -282,6 +282,20 @@ WantedBy=multi-user.target
 
 > The 125B Flash-Next model (backup box, port 8091) joins the same exclusive regime: a request for it evicts whatever is resident, and vice versa.
 
+### Strata Qwen4-35B-A3B (Port 8124, secondary GPU server **host**, boot-resident card default) — since 2026-12-19
+
+**Host:** secondary GPU server (i5-7400, 31 GB, 2× RTX 3060 12 GB) — the engine runs on the **Proxmox host**, not in the container that runs the mux.
+**Services:** `strata-qwen4.service` (the engine, port 8124) + `qwen4-switchd.service` (port 8197, token-auth lifecycle control for the mux, because the mux container has no host credentials). `Conflicts=llama-dual27b.service` makes the two card residents mutually exclusive at the unit level, and `strata-qwen4` is enabled while `llama-dual27b` is disabled.
+**Engine:** Strata q4-lite 0.1.84 (CUDA 13 prebuilt, hash-pinned, `STRATA_NO_AUTO_UPDATE=1`), launched through the Control wrapper. The shape is in the [model card](../models/qwen4-35b-a3b.md) and the [deployment report](../reports/2026-12-19-qwen4-dual3060-deployment.md): 524,288-cell shared INT8 pool (`STRATA_SHARED_KV_POOL=1`, `STRATA_SHARED_KV_CELLS=524288`, `STRATA_PREFIX_COW=1`), `--max-context 393216`, `--batch 4 --batch-groups 1`, `--resident-budget-gib 12 --ram-keep-gib 6`, `--prefill 3072`, `--ple-io direct`, MTP off, CPU vision sidecar.
+**Endpoint:** the engine API is keyed and bound to the host's tailnet address; consumers reach it **only through the mux on 8081**. The served id is the model name plus this node's suffix, deliberately distinct from the BD775i node's Qwen4 id, so the two nodes' Qwen4 rows can never be confused.
+
+**Mux v2.11 (2026-12-19), the two rules this deployment added:**
+
+- **The resident card default cannot be evicted by chat traffic.** A request naming a non-resident model while the card default holds the GPU gets `409 card_default_protected` naming the deliberate path (`POST /models/load`, or the `X-Model-Load-Policy: switch-ok` header). Before this, a consumer whose fallback route still named the retired 27B flipped the card back and forth within the same second (measured 2026-12-19: loaded 17:48:16, evicted 17:48:16).
+- **KV-pool admission.** The mux estimates the request (floor 1 token per 6 chars for the "can this ever fit" decision, working estimate 1 token per 4 chars for "should I wait"; measured 4.8 chars/token on prose, ~3.5 on repetitive filler), reads the engine's live occupancy from `/metrics`, queues up to 45 s for room, then admits and lets the engine decide. The engine's raw `shared_kv_pool: out of physical pages` is translated into a structured 503 carrying the occupancy numbers; a prompt over the session ceiling gets a 400 naming its real token count. **No request is ever truncated.** The 45 s is a measured choice: a 180 s wait made a 384K request cost 361 s when a 128K session was still resident.
+
+Also fixed in v2.11: the pre-load VRAM gate read only the first of two cards and ran even when nothing had been evicted, so a request whose own engine was mid-load waited 180 s for VRAM that engine already held, then failed with "GPU not free after load". It now sums both cards and only waits when something was actually evicted.
+
 ### Qwen3.8-Flash-Next / Qwen4Exp MoE hot-cache (Port 8091, RTX 3060, backup box, on-demand) — since 2026-09-20
 
 **Host:** backup / inference box (LXC on a Proxmox host)

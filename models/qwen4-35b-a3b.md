@@ -4,7 +4,7 @@
 
 **Tested quantization:** Unsloth `UD-IQ4_XS` (20.5 GB) + independently quantized engram `IQ4_NL` (11.5 GB) + MTP head (Q5_K/Q8_0), ~35.7 GB on disk. Strata reads the official GGUF as `qwen4exp` geometry (hidden 2048, 40 trunk blocks + 41st MTP block, 30 GDN + 10 QSA).
 
-**Status:** ✅ **Served on the BD775i node, boot-resident default** — unit `qwen4-serve`, port 8095, fronted by the node's mux on 8080 (which carries the canonical id). Strata q4-lite 0.1.76, 262K window, INT8 KV, MTP-3, `effort high` default, thinking on, drafting off. Registered in the pi-web registry as a personal-eval lane; deliberately not in llm-hub (decision). Since 2026-12-08.
+**Status:** ✅ **Served on two nodes.** (1) The BD775i node — **boot-resident default**, unit `qwen4-serve`, port 8095, fronted by the node's mux on 8080 (canonical id). Strata q4-lite 0.1.76, 262K window, INT8 KV, MTP-3, `effort high` default, thinking on, drafting off. Registered in the pi-web registry as a personal-eval lane; deliberately not in llm-hub (decision). Since 2026-12-08. (2) The secondary GPU server (dual RTX 3060) — **boot-resident card default** since 2026-12-19, Strata q4-lite 0.1.84, 524,288-cell shared INT8 pool, 393,216 max session, MTP off, CPU vision, hub-registered. See the second-deployment section below.
 
 ---
 
@@ -38,6 +38,30 @@ Decode is **flat from 4K to 210K** — the 3B-active core plus 30/40 recurrent l
 ~35 GiB process RSS = 16.25 GiB routed experts (anon) + ~2.8 GiB dense/attention + ~0.9 GiB MTP head (anon) + 10.7 GiB engram (file-backed) + 2.58 GiB pinned KV at 256K. Address space is reserved eagerly for the full `--max-context` and committed on touch.
 
 **The 1M prediction (hypothesis, not validated):** at 96 GB (92 usable) a 1,048,576-token context is ≈ 10.3 GiB KV + ~20 GiB anon + 10.7 GiB engram + overhead ≈ 44-45 GiB — i.e. *predicted* to be a fully-resident stable profile (the 48 GB ceiling was engram-eviction pressure, which disappears at 92 GiB). Allocation is not usability: a correctly allocated 1M context is not a usable 1M-token conversation. The context ladder toward 1M, with retention and comprehension cells at depth, is the first item of the node's next campaign.
+
+## Second deployment: the secondary GPU server (dual RTX 3060), since 2026-12-19
+
+**Hardware:** the secondary GPU server — i5-7400 (4C/4T), 31 GB DDR4, two RTX 3060 12 GB (one CPU x16, one chipset x4-class via riser), no P2P, single 465 GB SATA SSD. [Hardware profile](../docs/hardware/secondary-gpu-server.md).
+
+**Engine:** Strata q4-lite **0.1.84** (CUDA 13 prebuilt, hash-pinned, auto-update off) behind the box's model mux; the engine API is keyed and reachable only through the mux.
+
+**Config (the benchmarked shape, verified by reading the engine's own argv):** `--max-context 393216` · `--kv int8` · `STRATA_SHARED_KV_POOL=1` with `STRATA_SHARED_KV_CELLS=524288` and `STRATA_PREFIX_COW=1` · `--batch 4 --batch-groups 1` · `--layer-split auto` · `--expert-cache auto` · `--resident-budget-gib 12 --ram-keep-gib 6` · `--conversation-cache-mib 0` · `--prefill 3072` · `--ple-io direct` · `--vram-reserve-mib 512` · **MTP off** (`--spec 2 --suffix-draft 0 --lookup-max-t 0`) · vision on the CPU (`strata-vision`, `mmproj-BF16.gguf`, 4 threads, 1024 image tokens).
+
+**Measured (2026-12-19, identical tokenized prompts):**
+
+| Prompt | Cold wall | Prefill t/s | Decode t/s |
+|---|---|---|---|
+| 8K | 5.63 s | 2,095 | 40.1 |
+| 128K | 51.73 s | 2,572 | 55.7 |
+| 256K | 113.37 s | 2,333 | 52.6 |
+| 375K | 181.04 s | 2,134 | 51.6 |
+| 128K warm (prefix reuse) | 0.74 s | — | 52.8 |
+
+Four concurrent sessions (128+64+32+16K) complete in 146 s with all four answers correct; a 375K and a 128K session together in 332 s; 131,124 of 131,128 prompt tokens reused on a repeated 128K turn. 6,059 of the model's 10,240 experts stay on the cards, the rest in host RAM, **zero expert bytes read from the SSD in any request, and no swap written during a 20-minute benchmark arm**. Vision: a 1000x700 document costs 719 prompt tokens and reads correctly, a 1280x800 panel 1,045 tokens and reads correctly; 20.3 s and 33.6 s cold, 3.2 s and 3.4 s warm.
+
+**Why this shape and not a bigger pool:** host RAM is the binding resource, not VRAM. At 655,360 cells the box wrote 2.74 GB to swap during the same benchmark; at 786,432 it read 17-20 MB of experts per long request off the SSD with the expert hit rate falling to 0.95 and swap peaking at 5.37 GB, and it was 13 % slower at 375K. The engine's own note for the 768K shape was `0.24 GiB really free for a 11.02 GiB page-locked complement`. On 31 GB of RAM the honest ceiling is a 512K pool with a 384K session. **MTP is off because it is a net loss here:** the draft layer costs 1,188 MiB of VRAM the expert cache then cannot use, decode rises 11-16 %, prefill falls 26 %, and cold 128K wall time gets worse (62.6 s against 51.8 s).
+
+**Consumer contract:** one engine, one pool. The context presets offered (64K, 80K, 128K, 160K, 200K, 256K, 300K, 384K) are client-side ceilings, not reservations. Cells are tokens, and the shared pool must cover the **sum** of live sessions, so 384K plus 128K fits and 384K plus 160K does not; identical prefixes share physical pages (prefix CoW), which is why the sum of tokens held by the four slots can exceed the pool. Pool exhaustion is handled at the mux: queue up to 45 s for room, then let the engine decide, and translate the engine's `shared_kv_pool: out of physical pages` into a structured 503 carrying the occupancy numbers. A prompt over the session ceiling gets a 400 naming its real token count. **Nothing is ever truncated.** Full deployment detail and the pool ladder: [2026-12-19 report](../reports/2026-12-19-qwen4-dual3060-deployment.md).
 
 ## Known issues
 
@@ -73,8 +97,11 @@ Against Qwen3.8-27B (the fleet's primary dense driver) the vendor 12-benchmark c
 
 - **2026-12-15 (agentic extension benchmark, waves 1 and 1c, measured):** the frozen 12-task benchmark [methodology](../reports/2026-12-14-bd775i-agentic-extension-benchmark-methodology.md) ran on this node with the production 0.1.76 serve (three config arms) plus the 0.1.62 control and the 27B reference arm: **41/60 wave-1 cells pass (68%)**; one 0.1.76 config arm (B) fails T08 on the tool budget where the 27B arm passes; the three all-arm failures are T01/T02/T07, with T02 the designed trap that also stays unsolved under both history conditions in wave 1c (16/20 h32 cells pass; T06 shows history doing harm two different ways on the 27B arm). Measured on the 12 GB card: the engine aborts a 200K-token prompt on 0.1.76 and 0.1.62 alike (24.7K mid passes, auto-revive under 5 s), so the 128K history condition was not runnable on this node (recorded as not-run, not a model failure). [Results](../reports/2026-12-15-bd775i-agentic-extension-results.md).
 
+- **2026-12-19:** **second deployment: the secondary GPU server (dual RTX 3060, 31 GB RAM), boot-resident card default** (owner-authorized cutover). Strata q4-lite 0.1.84 CUDA 13 prebuilt, hash-pinned, auto-update off; 524,288-cell shared INT8 pool with prefix CoW, 393,216 max session, batch 4 / groups 1, resident budget 12 GiB, ram-keep 6 GiB, prefill 3072, PLE direct, **MTP off**, CPU vision (mmproj-BF16, 4 threads, 1024 image tokens). It replaced that box's [Qwen3.8-27B 3-bit fallback](qwen3.8-27b-dual3060), which stays installed and rollback-verified in both directions. The pool ladder (512K / 640K / 768K) is in the [deployment report](../reports/2026-12-19-qwen4-dual3060-deployment.md): 512K is the only shape with no SSD expert reads and no swap growth, and it is also the fastest at every context length. Distinct served id (the model name plus this node's suffix) so the two nodes' Qwen4 rows can never be confused; hub-registered with vision tier 6.
+
 ## Links
 
+- [2026-12-19: Qwen4 on the dual RTX 3060, pool ladder and deployment](../reports/2026-12-19-qwen4-dual3060-deployment.md)
 - [2026-12-15: agentic extension benchmark waves 1 and 1c](../reports/2026-12-15-bd775i-agentic-extension-results.md)
 - [2026-12-13: the 96 GB upgrade and the Qwen4 deployment](../reports/2026-12-13-bd775i-96gb-qwen4-deployment.md)
 - [Hardware profile: BD775i SE](../docs/hardware/bd775i.md) · [Strata semantics and supply chain](../docs/strata.md)
