@@ -97,3 +97,20 @@ Production acceptance, measured through the model router rather than against the
 Deployed on the secondary GPU server: **524,288 shared INT8 cells, 393,216 maximum session context, prefix CoW, batch 4 with one group, expert cache auto, resident budget 12 GiB, ram-keep 6 GiB, conversation cache off, prefill chunk 3072, PLE I/O direct, MTP off, CPU vision with four threads and 1024 image tokens.** The context roster offered to consumers is 64K, 80K, 128K, 160K, 200K, 256K, 300K and 384K, all ceilings on the one engine and the one pool. The practical concurrency rule is that the sum of distinct-prefix tokens across live sessions stays under 524,288: 384K plus 128K fits, 384K plus 160K does not.
 
 What this box cannot do is a 768K pool. It is not a tuning problem: 786,432 cells need more page-locked host memory than 31 GB of RAM can give without swap, and the engine's alternative is reading experts off the SSD on every long request. On 31 GB the honest ceiling is a 512K pool with a 384K session.
+
+## Addendum, same day: the full acceptance suite, and one cell that reads differently than expected
+
+The suite was re-run end to end against the final router build. Eleven of twelve cells pass as written. The twelfth is instructive rather than broken.
+
+| test | result |
+|---|---|
+| streaming text, streaming tool call | pass |
+| CPU vision (document, panel screenshot) | pass |
+| 8K / 128K / 375K recall | pass |
+| prefix reuse | **131,124 of 131,128 prompt tokens reused, but 46.62 s warm** (against 0.72 s warm in the earlier run) |
+| four concurrent sessions | pass, 146 s |
+| pool exhaustion (two 384K at once) | pass: one served, one refused 503 with occupancy numbers, no raw engine error reached the client |
+| over-ceiling prompt (420K) | pass: 400 naming the real token count |
+| rollback to the 27B and back | pass |
+
+The prefix-reuse cell ran immediately after a 384K recall and a four-session test, so the pool was already holding most of its 524,288 cells. The router's admission queue then did exactly what it is designed to do: it waited its full 45 s for room before letting the request through, and the engine still reused 131,124 of the 131,128 tokens. **Warm latency is a function of pool crowding, not only of prefix reuse.** The reuse number is the honest measure of CoW; the warm wall time is only meaningful on a quiet pool, where this deployment measures 0.72 s. A capacity rule that quotes 0.7 s warm reuse without saying the pool was empty is quoting the best case as the contract.
