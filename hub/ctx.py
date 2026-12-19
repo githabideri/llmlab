@@ -682,6 +682,19 @@ class CtxTelemetry:
                          f" {int(ls.get('conv_parked') or 0)}")
                 L.append(lbl("hub_ctx_parked_bytes", server=self.name) +
                          f" {int(ls.get('conv_bytes') or 0)}")
+            # shared-KV-pool aggregate (2026-12-19 Phase 1): total held across
+            # live slots, and occupancy against CONFIGURED capacity. The engine
+            # does not report the pool's measured capacity, so the occupancy
+            # gauge is an estimate against configured capacity (the ctx-view
+            # endpoint labels this explicitly; here it is a plain gauge).
+            live_held = sum(int(h.get("held") or 0)
+                            for h in self.slot_hist.values()
+                            if not h.get("gone_ts") and "held" in h)
+            L.append(lbl("hub_ctx_pool_held_tokens", server=self.name) +
+                     f" {live_held}")
+            if self.pool_cells:
+                L.append(lbl("hub_ctx_pool_occupancy_pct", server=self.name) +
+                         f" {round(100.0 * live_held / self.pool_cells, 1)}")
             for k, c in self.counters.items():
                 L.append(lbl("hub_ctx_engine_counter", server=self.name,
                              counter=k) + f" {c['v']}")

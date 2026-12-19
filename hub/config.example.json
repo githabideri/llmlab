@@ -17,6 +17,10 @@
     "    /metrics poll of the mux — zero extra network) or direct (polls the engine's",
     "    native endpoints). pool_cells: the CONFIGURED shared-KV capacity (display only",
     "    — the engine does not report it, so it is labelled configured, never measured).",
+    "    ctx_presets: OPTIONAL list of context-window sizes in tokens (e.g.",
+    "    [65536,131072,163840,...]) for the /api/ctx-view preset calculator; reserve_tokens:",
+    "    OPTIONAL generation headroom in tokens (default 16384, pi's compaction reserve).",
+    "    Both feed hub/ctx_view.py (the read-only context/pool view) only.",
     "    direct mode: direct_url, optional snapshot_dir + ssh (disk tier), kv_type,",
     "    cache_ram_mib, slots_cap (display metadata).",
     "  gpu_ownership: OPTIONAL read-only GPU-ownership monitor for this box",
@@ -43,7 +47,9 @@
       "url": "http://<gpu-server>:8081",
       "sidecar": "http://<gpu-server>:9421",
       "description": "dual-GPU llama.cpp router",
-      "ctx_telemetry": { "source": "mux-json", "pool_cells": 524288 },
+      "ctx_telemetry": { "source": "mux-json", "pool_cells": 524288,
+                         "ctx_presets": [65536, 81920, 131072, 163840, 204800, 262144, 307200, 393216],
+                         "reserve_tokens": 16384 },
       "gpu_ownership": { "ssh": "<gpu-server>", "prod_unit": "my-inference-unit" },
       "models": {
         "example-model.gguf": {

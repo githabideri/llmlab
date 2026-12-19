@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared KV Pool · Context View</title>
+<style>
+  :root { color-scheme: dark light; }
+  body { font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif;
+         margin: 0 auto; padding: 18px 22px 48px; max-width: 1080px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 26px 0 8px; border-bottom: 1px solid #8884;
+       padding-bottom: 4px; }
+  .note { color: #888; font-size: 12.5px; margin: 0 0 6px; }
+  .muted { color: #888; }
+  .row { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  .kpi { background: #8881; border: 1px solid #8883; border-radius: 8px;
+         padding: 8px 12px; min-width: 150px; }
+  .kpi .v { font-size: 20px; font-weight: 600; }
+  .kpi .l { font-size: 12px; color: #888; }
+  .bar { height: 12px; border-radius: 6px; background: #8882; overflow: hidden;
+         flex: 1; min-width: 220px; }
+  .bar > i { display: block; height: 100%; background: #4a9e6b; }
+  .bar > i.hot { background: #c76b4a; }
+  table { border-collapse: collapse; width: 100%; margin-top: 10px; font-size: 13px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid #8882; }
+  th { color: #888; font-weight: 600; }
+  .chip { display: inline-block; padding: 1px 7px; border-radius: 9px;
+          font-size: 11.5px; margin: 1px 2px 1px 0; border: 1px solid #8883; }
+  .chip.safe { background: #2e7d4f22; border-color: #2e7d4f66; color: #2e7d4f; }
+  .chip.tight { background: #b5850022; border-color: #b5850066; color: #8a6400; }
+  .chip.small { background: #b0303022; border-color: #b0303066; color: #b03030; }
+  .chip.unknown { color: #888; }
+  .badge { padding: 1px 8px; border-radius: 9px; font-size: 11.5px;
+           border: 1px solid #8883; }
+  .badge.authoritative { color: #2e7d4f; border-color: #2e7d4f66; }
+  .badge.stale, .badge.unavailable { color: #b03030; border-color: #b0303066; }
+  code { background: #8881; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>Shared KV Pool · Context View</h1>
+<p class="note">Read-only. <b>Occupancy</b> = engine-measured held tokens against the
+<b>configured</b> pool capacity (the engine does not report capacity, so it is an
+estimate). <b>Presets</b> are logical context windows, not memory: for each live
+session we mark each window <span class="chip safe">safe</span> (fits held + reserve),
+<span class="chip tight">tight</span> (fits held, no reserve headroom),
+<span class="chip small">too-small</span> (below current held) and the
+<b>min-safe preset</b> (smallest window that still fits).</p>
+<div id="content"><p class="muted">loading…</p></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g,
+  c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+function gauge(occ){
+  const hot = occ==null ? "" : (occ>=80 ? "hot":"");
+  const w = occ==null ? 0 : Math.min(100, occ);
+  return `<div class="bar"><i class="${hot}" style="width:${w}%"></i></div>`;
+}
+
+function renderServer(name, s){
+  const p = s.pool || {};
+  const capTxt = p.capacity ? `${p.capacity.toLocaleString()} tokens (configured)` : "—";
+  const heldTxt = (p.held_tokens||0).toLocaleString();
+  const occ = p.occupancy_pct;
+  const occTxt = occ==null ? "n/a" : occ.toFixed(1)+"%";
+  const dq = s.data_quality || "unknown";
+
+  let h = `<h2>${esc(name)}
+      <span class="badge ${esc(dq)}">${esc(dq)}</span>
+      <span class="muted" style="font-weight:400"> · ${esc(s.source||"")}</span></h2>`;
+  h += `<div class="row">
+    <div class="kpi"><div class="v">${occTxt}</div><div class="l">pool occupancy</div></div>
+    <div class="kpi"><div class="v">${heldTxt}</div><div class="l">held tokens / ${esc(capTxt)}</div></div>
+    <div style="flex:1;min-width:220px">${gauge(occ)}
+      <div class="note" style="margin-top:4px">${p.occupancy_basis||""}</div></div>
+  </div>`;
+
+  // preset roster (shared across sessions; legend of the chip colours)
+  if (s.presets && s.presets.length){
+    h += `<div class="row" style="margin-top:12px">
+      <span class="kpi" style="min-width:auto"><div class="l">context presets (tokens)</div></span>
+      ${s.presets.map(pr=>`<span class="chip unknown">${esc(pr)}</span>`).join("")}
+      <span class="kpi" style="min-width:auto"><div class="l">reserve</div>
+        <div class="v" style="font-size:15px">${(s.reserve||0).toLocaleString()}</div></span>
+    </div>`;
+  }
+
+  // per-session table
+  if (s.sessions && s.sessions.length){
+    h += `<table><thead><tr>
+      <th>session</th><th>held</th><th>residency</th><th>min-safe preset</th>
+      <th>presets (safe / tight / too-small)</th></tr></thead><tbody>`;
+    for (const se of s.sessions){
+      const label = se.label ? esc(se.label) : `<span class="muted">${esc(se.id)}</span>`;
+      const held = se.held_tokens==null ? "—" : se.held_tokens.toLocaleString();
+      const minp = se.min_safe_preset_label || "—";
+      const chips = s.presets.map(pr=>{
+        const st = se.presets[pr] || "unknown";
+        return `<span class="chip ${esc(st)}">${esc(pr)}</span>`;
+      }).join(" ");
+      h += `<tr><td>${label}</td><td>${held}</td>
+        <td class="muted">${esc((se.residency||"").split(" ")[0])}</td>
+        <td><b>${esc(minp)}</b></td><td>${chips}</td></tr>`;
+    }
+    h += `</tbody></table>`;
+  } else {
+    h += `<p class="note" style="margin-top:12px">no registered sessions.</p>`;
+  }
+  return h;
+}
+
+async function refresh(){
+  try{
+    const r = await fetch("/api/ctx-view", {cache:"no-store"});
+    if(!r.ok) throw new Error("HTTP "+r.status);
+    const d = await r.json();
+    const names = Object.keys(d.servers||{});
+    if(!names.length){
+      $("content").innerHTML = `<p class="note">no servers with context telemetry configured.</p>`;
+      return;
+    }
+    $("content").innerHTML =
+      `<p class="note">updated ${new Date(d.ts*1000).toLocaleTimeString()}</p>` +
+      names.map(n=>renderServer(n, d.servers[n])).join("");
+  }catch(e){
+    $("content").innerHTML = `<p class="note">failed to load ctx view: ${esc(e.message)}</p>`;
+  }
+}
+refresh();
+setInterval(refresh, 10000);
+</script>
+</body>
+</html>
