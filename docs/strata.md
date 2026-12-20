@@ -69,20 +69,15 @@ None of the three properties above is active, with one documented exception (bel
   the v0.1.41 main); the BD775i flash-next lanes as NixOS derivations of the same recipe at
   v0.1.41 (two-consumer) and v0.1.45 (solo); the BD775i inkling lanes at strata-inkling
   commit 4560d037 (stock, vision-capable) and the PolyStrata fork at 42e489d1.
-- **One documented exception: the Qwen4 0.1.76 prebuilt.** The BD775i's boot-resident
-  Qwen4-35B-A3B deployment runs the released q4-lite 0.1.76 prebuilt, because the Qwen4
-  hybrid main-engine path only exists in that release line. It is re-linked against the OS
-  driver (the loader step is the NixOS-specific one), hash-pinned at deploy time, isolated
-  in its own directory and unit, LAN-only like the rest, and its auto-update behaviour is
-  flagged: as of 2026-12-13 the unit does not set `STRATA_NO_AUTO_UPDATE=1` (the upstream
-  default is auto-update on) and whether this build checks at runtime is unverified — the
-  first item of the hardening pass. Everything else in this section applies to it.
+- **Two documented exceptions, both Qwen4 prebuilt.** The BD775i's boot-resident Qwen4-35B-A3B deployment runs the released q4-lite prebuilt, because the Qwen4 hybrid main-engine path only exists in that release line: 0.1.76 until 2026-12-20, **0.1.84 since then** (the v0.2.34 bundle, the shared-KV-pool / prefix-CoW release; sha256 + md5 hash-identical to the second GPU server's production copy, so the two Qwen4 nodes now run the exact same engine). It is re-linked against the OS driver (the loader step is the NixOS-specific one), hash-pinned at deploy time, isolated in its own directory and unit (`/var/lib/strata-q4lite-0.1.84/` + `/var/lib/strata-control-0.1.84/`), LAN-only like the rest, and `STRATA_NO_AUTO_UPDATE=1` set declaratively in the unit since 2026-12-13. The 0.1.76 tree stays at `/var/lib/strata-q4/` as the dormant rollback. The second GPU server runs the same 0.1.84 prebuilt (12-19). Everything else in this section applies to both.
 - **Local modifications are declared and minimal.** The only changes are a couple of
   documented `setup.py` lines (skipping the ~36 GB expert-weight staging where the box can't
   fit it); the unmodified original is kept alongside. Nothing else in the tree is touched.
 - **No auto-update, ever** (`STRATA_NO_AUTO_UPDATE=1`). A version move is a deliberate,
-  logged action (new clone, rebuild, re-test), never a background fetch. The Qwen4 0.1.76
-  prebuilt is the one flagged exception (above).
+  logged action (new clone, rebuild, re-test), never a background fetch. The Qwen4 0.1.84
+  prebuilt is the one flagged exception (above); the 12-20 move from 0.1.76 to 0.1.84
+  followed this rule: the release was fetched once, hash-verified against the sibling
+  deployment before a single byte was installed, and the old tree was kept untouched.
 - **No network exposure.** The engine API binds to loopback only; where a service needs a
   front door it is a local proxy with its own random API key. The weights are local files;
   the runtime makes no outbound calls in this configuration.
