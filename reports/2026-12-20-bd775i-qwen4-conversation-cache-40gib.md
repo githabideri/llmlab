@@ -1,6 +1,6 @@
 # BD775i Qwen4: 40 GiB conversation cache, and what the "shared KV pool" actually does
 
-Date: 2026-12-20 (evening window; the machine's 11:1x-12:0x). Follow-up to
+Date: 2026-12-20 (second window; the machine's 11:1x-12:0x). Follow-up to
 [2026-12-20-bd775i-qwen4-0.1.84-upgrade-1m-pool-cow](2026-12-20-bd775i-qwen4-0.1.84-upgrade-1m-pool-cow.md),
 which shipped the engine upgrade the same morning.
 
@@ -15,7 +15,7 @@ no extended campaign.
 ## First, a correction: the pool is not what made the re-send fast
 
 The morning report attributed the 85.5 s → 0.53 s re-send to the shared KV
-pool / prefix CoW. That attribution was wrong, and the evening test
+pool / prefix CoW. That attribution was wrong, and the second-window test
 disambiguated it. The 0.1.84 engine keeps an **in-process** cross-conversation
 prefix cache (the 0.1.76-era intra-process KV cache, still present and active
 with `--conversation-cache-mib 0` and all three `STRATA_*` env vars unset).
