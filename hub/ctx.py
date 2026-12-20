@@ -60,12 +60,54 @@
 # Persistence: /var/lib/llm-hub/ctx-<name>.json (and ctx-sessions-<name>.json
 # for the session registry) survive hub restarts; the tick self-heals.
 
+import hashlib
 import json
 import os
 import subprocess
 import time
 import urllib.request
 import urllib.error
+
+
+def _short_id(value):
+    """Non-reversible 8-hex id (first 8 of sha256). Used for Prometheus labels
+    so a raw session logical_id / fingerprint never appears in the
+    unauthenticated /metrics exposition. Mirrors ctx_view.short_id (kept
+    local so this module stays import-self-contained)."""
+    if value is None:
+        return "unknown"
+    return hashlib.sha256(str(value).encode()).hexdigest()[:8]
+
+
+# Exposition contract (TYPE + HELP) for every hub_ctx_* series this module
+# emits, so the /metrics block is self-documenting. The key correction from the
+# 2026-12-19 review: the per-slot held and the pool aggregate are a LOGICAL
+# reservation (prefix CoW), not a physical occupancy; physical occupancy is not
+# available from this engine. No raw session id or snapshot file name appears in
+# any label (the endpoint is unauthenticated).
+_CTX_META = {
+    "hub_ctx_source_ok": ("gauge", "1 = the ctx source returned a reading this tick."),
+    "hub_ctx_source_age_s": ("gauge", "Seconds since the last engine reading (negative = never)."),
+    "hub_ctx_pool_cells": ("gauge", "CONFIGURED shared-KV pool capacity in tokens/cells; the engine does not report it, so this is a configured value, not a measurement."),
+    "hub_ctx_slot_held_tokens": ("gauge", "Per-slot LOGICAL held reservation (prefix CoW): a point-in-time snapshot of the context a slot's conversation has reserved. A running slot's live context is held + generated; the in-flight part is not in this number."),
+    "hub_ctx_slot_state": ("gauge", "1 = slot present in this reading, labelled by state."),
+    "hub_ctx_slot_no_progress_s": ("gauge", "Seconds of silence in the slot's progress counter for its current phase."),
+    "hub_ctx_slot_stall_suspicion": ("gauge", "1 = phase silence exceeded the size-aware threshold (a wedged prefill/decode); a detector flag, not a rate."),
+    "hub_ctx_slot_tokens": ("gauge", "direct mode only: native /slots progress counters (processed/total/cache)."),
+    "hub_ctx_running": ("gauge", "Requests currently running in the engine."),
+    "hub_ctx_parallel": ("gauge", "Engine parallelism."),
+    "hub_ctx_queued": ("gauge", "Requests queued, not yet started."),
+    "hub_ctx_waiting": ("gauge", "Requests waiting on a slot."),
+    "hub_ctx_parked_slots": ("gauge", "Conversation-cache slots parked (evicted to RAM, not the pool)."),
+    "hub_ctx_parked_bytes": ("gauge", "Bytes held by parked conversation-cache slots."),
+    "hub_ctx_pool_held_tokens": ("gauge", "LOGICAL DEMAND: sum of per-slot held across live slots. Under prefix copy-on-write this can EXCEED the configured pool (shared pages counted per slot); it is not a physical occupancy. Summed only over slots that report a held reading (a missing held is not a zero)."),
+    "hub_ctx_pool_logical_demand_pct": ("gauge", "logical demand / configured pool, in percent; may exceed 100 under prefix sharing. Emitted only while the source is fresh and every live slot is complete. NOT a physical occupancy."),
+    "hub_ctx_engine_counter": ("gauge", "Engine lifetime counters (per name)."),
+    "hub_ctx_engine_counter_delta": ("gauge", "Engine counter growth since the last poll."),
+    "hub_ctx_snapshot_bytes_total": ("gauge", "direct mode: total bytes in the snapshot directory. File names carry session ids and are NOT exported, only this opaque total."),
+    "hub_ctx_snapshots_count": ("gauge", "direct mode: number of snapshot files."),
+    "hub_ctx_session": ("gauge", "1 = a registered session, labelled by a NON-REVERSIBLE short id (never the raw logical_id/fingerprint) plus a residency word."),
+}
 
 STATE_DIR = os.environ.get("LLM_HUB_STATE", "/var/lib/llm-hub")
 
@@ -598,6 +640,9 @@ class CtxTelemetry:
                 "phase": h.get("phase"),
                 "processing": h.get("processing"),
                 "held_tokens": h.get("held"),
+                # in-flight generation growth (decode). ``held`` is a point-in-time
+                # snapshot; a running slot's live context is held + generated.
+                "generated": h.get("generated"),
                 "prompt_total": h.get("prompt_total") if "prompt_total" in h else h.get("total"),
                 "prompt_read": h.get("prompt_read") if "prompt_read" in h else h.get("processed"),
                 "prompt_cache": h.get("cache"),
@@ -639,6 +684,9 @@ class CtxTelemetry:
             return name + "{" + ",".join(f'{k}="{v}"' for k, v in kw.items()) + "}"
 
         L = []
+        for _n, (_t, _h) in _CTX_META.items():
+            L.append(f"# HELP {_n} {_h}")
+            L.append(f"# TYPE {_n} {_t}")
         ok = self.last_engine is not None
         age = (now - self.last_engine) if ok else -1
         L.append(lbl("hub_ctx_source_ok", server=self.name) +
@@ -682,31 +730,41 @@ class CtxTelemetry:
                          f" {int(ls.get('conv_parked') or 0)}")
                 L.append(lbl("hub_ctx_parked_bytes", server=self.name) +
                          f" {int(ls.get('conv_bytes') or 0)}")
-            # shared-KV-pool aggregate (2026-12-19 Phase 1): total held across
-            # live slots, and occupancy against CONFIGURED capacity. The engine
-            # does not report the pool's measured capacity, so the occupancy
-            # gauge is an estimate against configured capacity (the ctx-view
-            # endpoint labels this explicitly; here it is a plain gauge).
-            live_held = sum(int(h.get("held") or 0)
-                            for h in self.slot_hist.values()
-                            if not h.get("gone_ts") and "held" in h)
+            # shared-KV-pool aggregate (2026-12-19 Phase 1, review-corrected).
+            # The per-slot held is a LOGICAL reservation (prefix CoW), so the
+            # sum across live slots is a logical DEMAND that can exceed the
+            # physical pool; it is not a physical occupancy (the engine does
+            # not report how many pool cells are in use). We sum only slots
+            # that actually report a held reading (a missing held is not a
+            # zero), and emit the demand ratio only when every live slot is
+            # complete.
+            live = [h for h in self.slot_hist.values() if not h.get("gone_ts")]
+            live_held = sum(int(h["held"]) for h in live
+                            if h.get("held") is not None)
+            held_complete = all(h.get("held") is not None for h in live)
             L.append(lbl("hub_ctx_pool_held_tokens", server=self.name) +
                      f" {live_held}")
-            if self.pool_cells:
-                L.append(lbl("hub_ctx_pool_occupancy_pct", server=self.name) +
+            if self.pool_cells and held_complete:
+                L.append(lbl("hub_ctx_pool_logical_demand_pct", server=self.name) +
                          f" {round(100.0 * live_held / self.pool_cells, 1)}")
             for k, c in self.counters.items():
                 L.append(lbl("hub_ctx_engine_counter", server=self.name,
                              counter=k) + f" {c['v']}")
                 L.append(lbl("hub_ctx_engine_counter_delta", server=self.name,
                              counter=k) + f" {max(0, int(c.get('delta') or 0))}")
-            for sn in self.snap_files or []:
-                L.append(lbl("hub_ctx_snapshot_bytes", server=self.name,
-                             file=sn["file"]) + f" {sn['bytes']}")
+            # snapshot files are named by session id in direct mode, so the raw
+            # file names are NOT exported (that would leak session ids into the
+            # unauthenticated /metrics); only an opaque total + count.
+            snap_bytes = sum(s.get("bytes") or 0 for s in self.snap_files or [])
+            L.append(lbl("hub_ctx_snapshot_bytes_total", server=self.name) +
+                     f" {snap_bytes}")
             L.append(lbl("hub_ctx_snapshots_count", server=self.name) +
                      f" {len(self.snap_files or [])}")
             for lid, e in self.sessions.items():
-                L.append(lbl("hub_ctx_session", server=self.name, session=lid,
+                # session label is a non-reversible short id, never the raw
+                # logical_id / fingerprint (the /metrics endpoint is public).
+                L.append(lbl("hub_ctx_session", server=self.name,
+                             session=_short_id(lid),
                              residency=str(e.get("residency", "UNKNOWN")).split(" ")[0]) + " 1")
         return "\n".join(L)
 
@@ -840,7 +898,8 @@ def _selftest():
     ct.tick(t2, S(None, t2))
     p = ct.prom_block(t2)
     assert 'hub_ctx_source_ok{server="selftest"} 0' in p
-    assert "hub_ctx_slot_held_tokens" not in p, \
+    assert not any(ln.startswith("hub_ctx_slot_held_tokens")
+                   for ln in p.splitlines()), \
         "stale source must suppress value series, not repeat frozen numbers"
     a = ct.api(t2)
     assert a["data_quality"]["slots"]["class"] in ("stale", "unavailable")

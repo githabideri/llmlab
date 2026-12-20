@@ -1,136 +1,143 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Shared KV Pool · Context View</title>
+<title>llm-hub — shared KV pool</title>
 <style>
-  :root { color-scheme: dark light; }
-  body { font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif;
-         margin: 0 auto; padding: 18px 22px 48px; max-width: 1080px; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  h2 { font-size: 15px; margin: 26px 0 8px; border-bottom: 1px solid #8884;
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+         background: #0d1117; color: #c9d1d9; margin: 0; padding: 18px; }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 22px 0 8px; border-bottom: 1px solid #21262d;
        padding-bottom: 4px; }
-  .note { color: #888; font-size: 12.5px; margin: 0 0 6px; }
-  .muted { color: #888; }
-  .row { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
-  .kpi { background: #8881; border: 1px solid #8883; border-radius: 8px;
-         padding: 8px 12px; min-width: 150px; }
-  .kpi .v { font-size: 20px; font-weight: 600; }
-  .kpi .l { font-size: 12px; color: #888; }
-  .bar { height: 12px; border-radius: 6px; background: #8882; overflow: hidden;
-         flex: 1; min-width: 220px; }
-  .bar > i { display: block; height: 100%; background: #4a9e6b; }
-  .bar > i.hot { background: #c76b4a; }
-  table { border-collapse: collapse; width: 100%; margin-top: 10px; font-size: 13px; }
-  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid #8882; }
-  th { color: #888; font-weight: 600; }
-  .chip { display: inline-block; padding: 1px 7px; border-radius: 9px;
-          font-size: 11.5px; margin: 1px 2px 1px 0; border: 1px solid #8883; }
-  .chip.safe { background: #2e7d4f22; border-color: #2e7d4f66; color: #2e7d4f; }
-  .chip.tight { background: #b5850022; border-color: #b5850066; color: #8a6400; }
-  .chip.small, .chip.too-small { background: #b0303022; border-color: #b0303066; color: #b03030; }
-  .chip.unknown { color: #888; }
-  .badge { padding: 1px 8px; border-radius: 9px; font-size: 11.5px;
-           border: 1px solid #8883; }
-  .badge.authoritative { color: #2e7d4f; border-color: #2e7d4f66; }
-  .badge.stale, .badge.unavailable { color: #b03030; border-color: #b0303066; }
-  code { background: #8881; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  .sub { color: #8b949e; font-size: 12px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #21262d; }
+  th { color: #8b949e; font-weight: 400; }
+  .chip { display: inline-block; min-width: 4.6em; padding: 2px 7px; border-radius: 10px;
+          font-size: 12px; text-align: center; margin: 1px 3px 1px 0; border: 1px solid; }
+  .safe  { color: #7ee787; border-color: #238636; background: #12261e; }
+  .tight { color: #ffd479; border-color: #bb8009; background: #1c1807; }
+  .small { color: #ff7b72; border-color: #da3633; background: #26090b; }
+  .unknown { color: #8b949e; border-color: #30363d; background: #161b22; }
+  .gauge { height: 10px; background: #21262d; border-radius: 5px; overflow: hidden;
+           margin: 4px 0 2px; }
+  .gauge > i { display: block; height: 100%; background: #58a6ff; }
+  .gauge > i.warn { background: #ffd479; }
+  .gauge > i.over { background: #ff7b72; }
+  .numpill { display: inline-block; min-width: 3.4em; text-align: center; padding: 1px 6px;
+             border-radius: 9px; border: 1px solid #30363d; font-size: 12px;
+             background: #161b22; margin-right: 4px; }
+  .numpill.small { color: #ff7b72; border-color: #da3633; background: #26090b; }
+  .numpill.unknown { color: #8b949e; }
+  .ok  { color: #7ee787; }
+  .bad { color: #ff7b72; }
+  .note { color: #8b949e; font-size: 12px; margin: 6px 0; }
+  .mono { color: #58a6ff; }
 </style>
 </head>
 <body>
-<h1>Shared KV Pool · Context View</h1>
-<p class="note">Read-only. <b>Occupancy</b> = engine-measured held tokens against the
-<b>configured</b> pool capacity (the engine does not report capacity, so it is an
-estimate). <b>Presets</b> are logical context windows, not memory: for each live
-session we mark each window <span class="chip safe">safe</span> (fits held + reserve),
-<span class="chip tight">tight</span> (fits held, no reserve headroom),
-<span class="chip small">too-small</span> (below current held) and the
-<b>min-safe preset</b> (smallest window that still fits).</p>
-<div id="content"><p class="muted">loading…</p></div>
+<h1>llm-hub — shared KV pool</h1>
+<div class="sub">read-only · auto-refresh 10 s · source: <span id="ts">—</span></div>
+<div id="app" class="note">loading…</div>
 
 <script>
-const $ = (id) => document.getElementById(id);
-function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g,
-  c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+const ROSTER = [65536, 81920, 131072, 163840, 204800, 262144, 307200, 393216];
+const esc = s => String(s).replace(/[&<>"']/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const k = n => n == null ? '—' : (n % 1024 === 0 ? (n/1024)+'K' : n);
 
-function gauge(occ){
-  const hot = occ==null ? "" : (occ>=80 ? "hot":"");
-  const w = occ==null ? 0 : Math.min(100, occ);
-  return `<div class="bar"><i class="${hot}" style="width:${w}%"></i></div>`;
+function presetChips(roster, held, reserve, cls) {
+  return roster.map(w => {
+    let c, t;
+    if (held == null) { c = 'unknown'; t = 'no reading'; }
+    else if (w < held) { c = 'small'; t = 'too small'; }
+    else if (w < held + reserve) { c = 'tight'; t = 'no reserve headroom'; }
+    else { c = 'safe'; t = 'fits + reserve'; }
+    return `<span class="chip ${c}" title="${esc(t)}">${k(w)}</span>`;
+  }).join('');
 }
 
-function renderServer(name, s){
-  const p = s.pool || {};
-  const capTxt = p.capacity ? `${p.capacity.toLocaleString()} tokens (configured)` : "—";
-  const heldTxt = (p.held_tokens||0).toLocaleString();
-  const occ = p.occupancy_pct;
-  const occTxt = occ==null ? "n/a" : occ.toFixed(1)+"%";
-  const dq = s.data_quality || "unknown";
-
-  let h = `<h2>${esc(name)}
-      <span class="badge ${esc(dq)}">${esc(dq)}</span>
-      <span class="muted" style="font-weight:400"> · ${esc(s.source||"")}</span></h2>`;
-  h += `<div class="row">
-    <div class="kpi"><div class="v">${occTxt}</div><div class="l">pool occupancy</div></div>
-    <div class="kpi"><div class="v">${heldTxt}</div><div class="l">held tokens / ${esc(capTxt)}</div></div>
-    <div style="flex:1;min-width:220px">${gauge(occ)}
-      <div class="note" style="margin-top:4px">${p.occupancy_basis||""}</div></div>
-  </div>`;
-
-  // preset roster (shared across sessions; legend of the chip colours)
-  if (s.presets && s.presets.length){
-    h += `<div class="row" style="margin-top:12px">
-      <span class="kpi" style="min-width:auto"><div class="l">context presets (tokens)</div></span>
-      ${s.presets.map(pr=>`<span class="chip unknown">${esc(pr)}</span>`).join("")}
-      <span class="kpi" style="min-width:auto"><div class="l">reserve</div>
-        <div class="v" style="font-size:15px">${(s.reserve||0).toLocaleString()}</div></span>
-    </div>`;
-  }
-
-  // per-session table
-  if (s.sessions && s.sessions.length){
-    h += `<table><thead><tr>
-      <th>session</th><th>held</th><th>residency</th><th>min-safe preset</th>
-      <th>presets (safe / tight / too-small)</th></tr></thead><tbody>`;
-    for (const se of s.sessions){
-      const label = se.label ? esc(se.label) : `<span class="muted">${esc(se.id)}</span>`;
-      const held = se.held_tokens==null ? "—" : se.held_tokens.toLocaleString();
-      const minp = se.min_safe_preset_label || "—";
-      const chips = s.presets.map(pr=>{
-        const st = se.presets[pr] || "unknown";
-        return `<span class="chip ${esc(st)}">${esc(pr)}</span>`;
-      }).join(" ");
-      h += `<tr><td>${label}</td><td>${held}</td>
-        <td class="muted">${esc((se.residency||"").split(" ")[0])}</td>
-        <td><b>${esc(minp)}</b></td><td>${chips}</td></tr>`;
-    }
-    h += `</tbody></table>`;
+function poolSection(p, reserve, roster, fresh) {
+  const L = [];
+  const basis = p.held_basis || '';
+  const cap = p.capacity;
+  // Logical demand bar. May exceed 100% (prefix CoW over-subscription).
+  let bar;
+  if (p.logical_demand_pct == null) {
+    bar = `<div class="gauge"></div><div class="note">demand n/a — ${esc(basis)}</div>`;
   } else {
-    h += `<p class="note" style="margin-top:12px">no registered sessions.</p>`;
+    const pc = Math.min(100, p.logical_demand_pct);
+    const cls = p.logical_demand_pct > 100 ? 'over' : (p.logical_demand_pct > 85 ? 'warn' : '');
+    bar = `<div class="gauge"><i class="${cls}" style="width:${pc}%"></i></div>`
+        + `<div class="note">${esc(basis)}</div>`;
   }
-  return h;
+  L.push(`<b>logical demand</b> ${p.held_tokens.toLocaleString()} held `
+        + `<span class="sub">/ ${cap ? cap.toLocaleString() : '—'} pool cells (configured)</span>`);
+  L.push(bar);
+  if (p.logical_demand_pct != null) {
+    L.push(`<div class="note">reserved ${p.logical_demand_pct}% of the configured pool `
+         + `<span class="sub">(${p.logical_demand_basis})</span></div>`);
+  }
+  // Physical occupancy: unavailable.
+  L.push(`<div class="note">physical occupancy: <b>`
+       + (p.physical_occupancy_pct == null
+          ? 'not available ' + esc(p.physical_occupancy_basis || '')
+          : p.physical_occupancy_pct + '%') + '</b></div>');
+  // Presets vs the pool-wide held (fresh only: stale data must not recommend).
+  if (fresh) {
+    L.push(`<div class="note">context windows vs the pool's total held `
+         + `<span class="sub">(reserve ${k(reserve)}; stale data never yields a recommendation)</span></div>`);
+    L.push(presetChips(roster, p.held_tokens, reserve, null));
+  } else {
+    L.push(`<div class="note">source stale — preset statuses withheld (last reading kept, not faked)</div>`);
+  }
+  // Per-slot table (no identity: a slot is just 0..N).
+  L.push('<h3 style="font-size:13px;margin:14px 0 4px">slots</h3>');
+  L.push('<table><tr><th>slot</th><th>held</th><th>state</th><th>phase</th>'
+       + '<th>generated</th><th>no-prog s</th><th>stall</th></tr>');
+  (p.slots || []).forEach(s => {
+    L.push(`<tr><td>${esc(s.slot)}</td>`
+         + `<td>${s.held_tokens == null ? '—' : s.held_tokens.toLocaleString()}</td>`
+         + `<td>${esc(s.state || s.phase || '')}</td>`
+         + `<td>${esc(s.phase || '')}</td>`
+         + `<td>${s.generated == null ? '' : s.generated.toLocaleString()}</td>`
+         + `<td>${s.no_progress_s || 0}</td>`
+         + `<td class="${s.stall_suspicion ? 'bad' : ''}">${s.stall_suspicion ? 'SUSPECT' : ''}</td></tr>`);
+  });
+  L.push('</table>');
+  return L.join('\n');
 }
 
-async function refresh(){
-  try{
-    const r = await fetch("/api/ctx-view", {cache:"no-store"});
-    if(!r.ok) throw new Error("HTTP "+r.status);
-    const d = await r.json();
-    const names = Object.keys(d.servers||{});
-    if(!names.length){
-      $("content").innerHTML = `<p class="note">no servers with context telemetry configured.</p>`;
-      return;
-    }
-    $("content").innerHTML =
-      `<p class="note">updated ${new Date(d.ts*1000).toLocaleTimeString()}</p>` +
-      names.map(n=>renderServer(n, d.servers[n])).join("");
-  }catch(e){
-    $("content").innerHTML = `<p class="note">failed to load ctx view: ${esc(e.message)}</p>`;
+async function render() {
+  let d;
+  try { d = await (await fetch('/api/ctx-view')).json(); }
+  catch (e) {
+    document.getElementById('app').textContent = 'hub unreachable: ' + e;
+    return;
   }
+  document.getElementById('ts').textContent =
+    new Date(d.ts * 1000).toISOString().replace('T',' ').slice(0,19) + ' UTC';
+  let html = '';
+  Object.entries(d.servers || {}).forEach(([name, v]) => {
+    const dq = v.data_quality === 'authoritative'
+      ? '<span class="ok">fresh</span>'
+      : `<span class="bad">${esc(v.data_quality)} (last good reading kept, not faked)</span>`;
+    html += `<h2>${esc(name)} · ${esc(v.source)} · ${dq}</h2>`
+         + poolSection(v.pool, v.reserve || 16384, v.presets_tokens || ROSTER, v.fresh);
+  });
+  // The per-session view is NOT in this public endpoint (the hub is
+  // internet-facing). It is on the token-protected /api/ctx/<server>, and
+  // in Phase 2 inside pi-web, computed from the client's own accounting.
+  html += `<div class="note" style="margin-top:22px">per-session context detail `
+       + `is not shown here (it needs the hub token / the pi-web view); `
+       + `this page reports the shared pool only.</div>`;
+  document.getElementById('app').innerHTML = html || 'no ctx-enabled servers';
 }
-refresh();
-setInterval(refresh, 10000);
+render();
+setInterval(render, 10000);
 </script>
 </body>
 </html>

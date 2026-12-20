@@ -286,7 +286,7 @@ red cards.
 | `GET /api/ctx/<server>` | token/cookie | context & cache telemetry for a server's engine (read-only; every reading carries an authoritative / stale / unavailable `data_quality` class) |
 | `POST /api/ctx/<server>` | token/cookie | `{op: register|delete, logical_id, …}` — session registry for the context cache (audited) |
 | `GET /api/gpuown/<server>` | token/cookie | GPU-ownership monitor for a box (read-only; verdict consistent / mismatch / clean / unknown) |
-| `GET /api/ctx-view` | public | read-only context / shared-KV-pool view (see below): per-server pool occupancy against configured capacity, per-session held tokens, the preset roster with safe/tight/too-small, and the min-safe preset. Served without a token (like `/metrics`) and exposes no raw session identifiers or fingerprints |
+| `GET /api/ctx-view` | public | read-only context / shared-KV-pool view (see below): per-server logical pool demand against configured capacity (a reservation that can exceed the pool under prefix CoW; physical occupancy is reported as unavailable), the per-slot held, the preset roster and the data-quality class. Served without a token (like `/metrics`); the per-session mapping stays on `GET /api/ctx/<server>` (token) |
 | `POST /api/models/load` | token/cookie | `{server, model}` → fires upstream `POST /models/load`; waits 2 s for a verdict (reports the 200/4xx as-is) and otherwise answers 202 `accepted` — the action runs upstream, state polling is authoritative |
 | `POST /api/models/unload` | token/cookie | same, unload |
 | `POST /auth` | Bearer master token | exchange token for 7-day session cookie |
@@ -488,42 +488,59 @@ Prometheus: `hub_ctx_source_ok`, `hub_ctx_source_age_s`, `hub_ctx_pool_cells`,
 ### Context / shared-KV-pool view (`GET /api/ctx-view`) — 2026-12-19 Phase 1
 
 `hub/ctx_view.py` is a pure computation layer over the ctx `api()` output that
-answers, per server and per live session, the questions a person working in a
-long session asks while the box shares one KV pool across its slots: how full
-the pool is, how much context each session holds, and which context-window
-preset still fits it.
+answers the questions a person working in a long session asks while the box
+shares one KV pool across its slots: how much logical KV is reserved across the
+pool, how much each live slot holds, and (with the pure helpers) which
+context-window preset fits a conversation.
 
-Two honesty rules are enforced by construction and covered by
+The four review rules (2026-12-19) are enforced by construction and covered by
 `test_ctx_view.py`:
 
-- **configured vs measured.** The pool capacity (`pool_cells`) is a *configured*
-  value the engine does not report, so `occupancy_pct` is an *estimate against
-  configured capacity* (labelled `basis="configured"`); the held-token totals
-  are engine-measured (`basis="measured"`). The two are never blended into an
-  unlabelled utilisation figure.
-- **logical vs physical, never conflated.** A session's *held tokens* is the
-  physical KV it occupies; a *preset* is a logical window size (a reservation).
-  `min_safe_preset` and the per-preset statuses are pure token arithmetic on
-  those two, never presented as a fraction of the pool. No ctx series may carry
-  the word "utilisation" (guarded in `test_module_restore.py`).
+- **logical demand, not physical occupancy.** A slot's *held tokens* is a
+  **logical reservation**: under prefix copy-on-write several slots share the
+  same physical pages, so the sum over slots can **exceed** the physical pool
+  (measured: 680,000 held in a 524,288-cell pool). The view reports that sum as
+  a *logical demand* and, against the configured capacity, a *logical demand
+  ratio* that may go above 100%. **Physical occupancy is not available** from
+  this engine (it does not report how many pool cells are in use), so it is
+  reported as `null` — never a derived percentage. No ctx series carries the
+  word "utilization" (guarded in `test_module_restore.py`).
+- **configured vs measured.** The pool capacity (`pool_cells`) is *configured*
+  (the engine does not report it); the held totals are engine-*measured*.
+  The two are never blended into an unlabelled figure.
+- **stale / missing is never faked.** A stale source keeps the last good reading
+  (flagged `stale`, never reset to zero) but yields no preset recommendation; a
+  live slot with no held reading marks the aggregate *incomplete* and withholds
+  the ratio rather than zero-padding; gone slots are excluded from every total.
+- **slot reuse is never misattributed.** A session's *last-used* slot may have
+  been released to another conversation; it is then reported *unattributed*,
+  and the backend-held figure is labelled **supplementary** — the authoritative
+  min-safe preset is computed client-side by the client from its own session
+  accounting (Phase 2), using the pure `classify_preset` / `min_safe_preset`
+  helpers.
 
-Per-session preset status for a session holding `H` tokens with a generation
-`reserve` `R`: a window `W` is **safe** if `W >= H + R`, **tight** if
-`H <= W < H + R` (fits, no reserve headroom), **too-small** if `W < H` (current
-context already exceeds it); **unknown** when held is unavailable (stale source).
-The **min-safe preset** is the smallest roster window with `W >= H + R`.
+**Scope of the public endpoint.** Like `/metrics`, `GET /api/ctx-view` is served
+without the token, and the hub is internet-facing (via the proxy), so it
+exposes only the **pool aggregate and the per-slot held** (a slot is just
+`0..N`, no identity) plus the data-quality class and the preset roster. The
+per-session mapping — even as a non-reversible short id plus a user-chosen
+label — is **not** in this response: it lives on `GET /api/ctx/<server>`
+(token/cookie-protected, which returns the full ctx `api()` unchanged, so the
+campaign gate keeps reading `data_quality.slots.class` + `slots`). A thin
+renderer lives at `GET /ui/ctx-view.html`.
 
 Config (per `ctx_telemetry`): `ctx_presets` (list of window sizes in tokens;
 default the 64K..384K roster) and `reserve_tokens` (default 16384, pi's
-compaction `reserveTokens`). The endpoint is public (like `/metrics`) and
-deliberately exposes only measured held tokens, a per-session short id
-(sha256 hash, not the raw logical id or fingerprint), an optional user-set
-label, and the computed fields. `GET /api/ctx/<server>` (with fingerprints)
-stays token-protected. A thin renderer lives at `GET /ui/ctx-view.html`.
+compaction `reserveTokens`).
 
-Prometheus additions: `hub_ctx_pool_held_tokens{server}` (engine-measured total
-held across live slots) and `hub_ctx_pool_occupancy_pct{server}` (the estimate
-against configured capacity).
+Prometheus additions: `hub_ctx_pool_held_tokens{server}` (the logical demand —
+sum of per-slot held across live slots, may exceed the pool) and
+`hub_ctx_pool_logical_demand_pct{server}` (demand / configured capacity, in
+percent, may exceed 100; emitted only while fresh and every live slot complete).
+The `hub_ctx_session` label is a non-reversible short id (never the raw
+logical_id / fingerprint), and direct-mode snapshot file names (which encode a
+session id) are never exported — only an opaque total + count. Every `hub_ctx_*`
+series carries its own `# HELP` / `# TYPE` in the block.
 
 ### Auth model
 

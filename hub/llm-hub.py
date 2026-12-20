@@ -1635,20 +1635,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": "no gpu_ownership for that server"})
             self._send(200, g.api(time.time()))
         elif path == "/api/ctx-view":
-            # Read-only context / shared-KV-pool view (2026-12-19 Phase 1).
-            # Unauthenticated, like /metrics: it exposes only engine-measured
-            # held tokens, a per-session short id (hash, not the raw logical id
-            # or fingerprint), an optional user-set label, the preset roster,
-            # each preset's safe/tight/too-small status, the min-safe preset,
-            # and pool occupancy against CONFIGURED capacity. No inference side
-            # effects; never mutates a session. The full /api/ctx/<server>
-            # (with fingerprints) stays token-protected as before.
+            # Read-only context / shared-KV-pool view (2026-12-19 Phase 1,
+            # review-corrected). Unauthenticated, like /metrics. It exposes
+            # only the POOL aggregate and the PER-SLOT held, which carry no
+            # identity and are safe on the private network. Per the review's
+            # rule, the per-session list is NOT in this response (the hub is
+            # internet-facing via NPM): a session mapping, even as a
+            # non-reversible short id plus a user-chosen label, belongs behind
+            # the token on /api/ctx/<server>, which still returns the full ctx
+            # api() unchanged (so the campaign gate keeps reading
+            # data_quality.slots.class + slots). The pool figures here are a
+            # LOGICAL reservation (prefix CoW, can exceed the pool); physical
+            # occupancy is reported as unavailable, not estimated. No inference
+            # side effects; never mutates a session.
             now = time.time()
             out = {"ts": now, "servers": {}}
             for name, c in CTX_TELE.items():
                 presets = c.ct.get("ctx_presets") or list(ctxviewmod.DEFAULT_PRESETS)
                 reserve = c.ct.get("reserve_tokens") or ctxviewmod.DEFAULT_RESERVE
-                out["servers"][name] = ctxviewmod.ctx_view(c.api(now), presets, reserve)
+                out["servers"][name] = ctxviewmod.ctx_view(
+                    c.api(now), presets, reserve, include_sessions=False)
             self._send(200, out)
         elif path == "/auth":
             self._send(200 if self._authed() else 401, {"ok": self._authed()})
