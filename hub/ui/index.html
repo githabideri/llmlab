@@ -469,8 +469,8 @@ function nowBlock(m) {
       : "prompt tokens actually prefilled (prefix-cache hits excluded), rate taken on the engine's own prompt clock — a big prefill landing in one poll divides by its real processing time, not the 2 s poll gap"));
   }
   if (m.ctx_used != null) {
-    cells.push(cell("ctx now", ctxFmt(m.ctx_used) || "0",
-      "deepest prompt across the request in flight and the last few completed ones (engine-reported; for kv-resident profiles everything past the resident window streams from pinned RAM — the llama-side counterpart of the vLLM kv cell). Measured recent load, not a limit: the configured context ceiling is in the model's desc line."));
+    cells.push(cell("recent max prompt", ctxFmt(m.ctx_used) || "0",
+      "deepest prompt across the request in flight and the last few completed ones (engine-reported). Includes completed requests, so it is a measure of recent load — not live occupancy and not a limit. For kv-resident profiles everything past the resident window streams from pinned RAM (the llama-side counterpart of the vLLM kv cell); the configured context ceiling is in the model's desc line."));
   }
   const lp = m.live_prefill;
   if (lp && lp.active)
