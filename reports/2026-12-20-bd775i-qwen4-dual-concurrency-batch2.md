@@ -1,5 +1,7 @@
 # BD775i Qwen4: dual-concurrency production shape (batch 2), 2026-12-20
 
+> **Update (2026-12-20, forensics closeout):** the "~24 GiB shared (pool + cache)" memory figure in this report is resolved by [2026-12-20-bd775i-qwen4-kv-allocation-forensics](2026-12-20-bd775i-qwen4-kv-allocation-forensics.md): it is two private 10.31 GiB per-slot KV arenas plus the 12 GiB page-locked expert complement (driver-VMM accounting), not a shared pool. The dual-decode measurements (7.7 s overlap, 53.0/64.4 t/s) stand; the forensics report adds two larger-prompt concurrent runs showing prefill serialization and the decode-under-prefill degradation.
+
 One afternoon's work, scoped by the owner: make the BD775i (96 GiB, RTX 3060 12 GB) Qwen4
 deployment genuinely two-session for 24/7 multi-conversation use, without another campaign.
 Engine 0.1.84, UD-IQ4_XS + IQ4_NL engram, 1M INT8 KV, 20480-token hot window, the 40 GiB

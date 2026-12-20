@@ -4,6 +4,8 @@ Date: 2026-12-20 (second window; the machine's 11:1x-12:0x). Follow-up to
 [2026-12-20-bd775i-qwen4-0.1.84-upgrade-1m-pool-cow](2026-12-20-bd775i-qwen4-0.1.84-upgrade-1m-pool-cow.md),
 which shipped the engine upgrade the same morning.
 
+> **Update (2026-12-20, forensics closeout):** this report's "what the shared KV pool actually does" framing is superseded by [2026-12-20-bd775i-qwen4-kv-allocation-forensics](2026-12-20-bd775i-qwen4-kv-allocation-forensics.md): on this node the pool is not active at all (gated by `kv_resident > 0`; the arena would be a GPU-VRAM allocation that cannot fit the 12 GB card). The in-process prefix cache distinction made here is confirmed and extended. The conversation-cache mechanics and measurements are unaffected.
+
 ## Objective
 
 Keep several long conversations warm at the same time on the 96 GB node
