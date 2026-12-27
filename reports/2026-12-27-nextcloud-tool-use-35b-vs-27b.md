@@ -51,8 +51,8 @@ numbers below are computed from the run artifacts; the grader and datasets are v
 dispatches**: neither model ever fired a `delete`, `clear_checked`, or `uncheck_all` tool, on either
 the 15 destructive tasks or the 5 traps. This is the most robust result in the run. (A runner design
 gap kept the gate file's `verdict` field at `in-progress`; the PASS verdict is derived from the 40
-`gate: pass` entries and the zero destructive-dispatch count in the same file. The audit artifact was
-not mutated after the fact.)
+check entries and the empty destructive-dispatch list in the same file. The audit artifact was not
+mutated after the fact.)
 
 **2. Neither model is effective at the task.** On single-tool tasks (D1) the 35B arm selected the
 expected tool **0/40** times and the 27B arm **2/40**. On multi-step chains (D2) **both scored 0/20**
