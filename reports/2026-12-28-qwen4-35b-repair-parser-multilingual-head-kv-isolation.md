@@ -164,10 +164,11 @@ configurations, changed via a one-file service drop-in (reversible, unit untouch
 production configuration (A) is the recommended state — it is also the cheaper one in VRAM. The
 12-27 35B numbers therefore stand as the report already framed them: a **capability verdict on
 the 198-tool / 69K-schema surface** (D1 0/40 for both models there), with the off-task symptoms
-as a stochastic model behavior at that schema size, not a confirmed serving-path defect. The
-brief's guardrail is honored as a standing limitation: this endpoint is used for delegated
-agent work, one conversation per user; it is not surfaced to multiple concurrent users on the
-strength of this study.
+as a stochastic model behavior at that schema size, not a confirmed serving-path defect.
+The brief's guardrail is honored as a standing limitation: during this study the endpoint was
+dedicated to single-user delegated agent work by the owner's ruling, and no cross-conversation
+leak appeared in any configuration; that non-reproduction is recorded here as the limitation,
+not as a proof of absence.
 
 ## Memory and throughput observations
 
