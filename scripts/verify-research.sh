@@ -24,6 +24,12 @@ fi
 echo "== py_compile scripts/"
 python3 -m py_compile scripts/*.py
 
+echo "== py_compile benchmarks/ (incl. clients + the generation-budget safeguard)"
+python3 -m py_compile benchmarks/*.py benchmarks/clients/*.py
+
+echo "== test_generation_budget.py (offline regression suite)"
+python3 benchmarks/test_generation_budget.py
+
 echo "== validate-provenance.py"
 python3 scripts/validate-provenance.py
 

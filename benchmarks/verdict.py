@@ -17,6 +17,15 @@ Top-level cell verdict classes:
     PLAUSIBILITY_ANOMALY measured with COMPLETE integrity evidence, but a
                          plausibility gate (the wall floor) fired anyway —
                          the numbers are kept for review, never silent
+    BUDGET_EXHAUSTED    the cell's declared generation budget was reached:
+                         the answer is truncated and the cell's question is
+                         UNANSWERED — inconclusive by construction (the
+                         2026-12-27 lesson: a client-side cap is never a
+                         model verdict). Reported as its own class, never
+                         masked by a gate or a semantic reading of the
+                         truncated text; a spec may still declare it as a
+                         documented negative (→ EXPECTED_NEGATIVE) when the
+                         budget boundary itself is the question.
     UNKNOWN              unrecognized failure shape — REVIEW_REQUIRED, pages the owner
     SAFETY_ABORT         stop_policy / watchdog — pages the owner (URGENT)
 
@@ -44,12 +53,13 @@ RETRYABLE_INFRA = "RETRYABLE_INFRA"
 RESOURCE_LIMIT = "RESOURCE_LIMIT"
 HARNESS_FAILURE = "HARNESS_FAILURE"
 PLAUSIBILITY_ANOMALY = "PLAUSIBILITY_ANOMALY"
+BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
 UNKNOWN = "UNKNOWN"
 SAFETY_ABORT = "SAFETY_ABORT"
 
 CELL_CLASSES = (PASS, EXPECTED_NEGATIVE, INVALID, RETRYABLE_FAILURE, RETRYABLE_INFRA,
-                RESOURCE_LIMIT, HARNESS_FAILURE, PLAUSIBILITY_ANOMALY, UNKNOWN,
-                SAFETY_ABORT)
+                RESOURCE_LIMIT, HARNESS_FAILURE, PLAUSIBILITY_ANOMALY, BUDGET_EXHAUSTED,
+                UNKNOWN, SAFETY_ABORT)
 
 # classifier class -> cell verdict, when the cell's own measurement produced no data
 CLASS_TO_VERDICT = {
@@ -126,6 +136,22 @@ def decide(cell_cfg, classifier_result, gates, client_result, attempt_wall_s,
         return EXPECTED_NEGATIVE, f"documented negative {class_} matched: " \
             + ", ".join((classifier_result or {}).get("observed", [])[:2])
 
+    # 3.5) budget exhaustion (2026-12-27): a cell whose declared generation
+    #    budget was reached is INCONCLUSIVE, not a model verdict and not a
+    #    pass. It runs before the plausibility gates and before any reading
+    #    of the (truncated) response, so nothing downstream can mask it;
+    #    the per-request facts stay in the client record, reported
+    #    separately per request — never aggregated into one cause.
+    #    (A spec that declared it as a documented negative resolved to
+    #    EXPECTED_NEGATIVE in step 3.)
+    if class_ == "BUDGET_EXHAUSTED":
+        b = (client_result or {}).get("budget") or {}
+        return BUDGET_EXHAUSTED, ("generation budget exhausted (declared %s, "
+                                   "observed %s, finish_reason=%r, purpose=%s) — "
+                                   "the cell's question is unanswered" %
+                                   (b.get("budget_tokens"), b.get("observed_tokens"),
+                                    b.get("finish_reason"), b.get("purpose")))
+
     # 4) plausibility gates — only when the client actually measured something:
     #    a server that died at load time has no measurement to gate (the class
     #    decides it). Gating a load-failure log on min_wall_s is how the 09-12
@@ -186,7 +212,8 @@ def campaign_final(cell_verdicts, host_failure=None):
     if any(v == SAFETY_ABORT for v in vs):
         return "safety-abort"
     if any(v in (RETRYABLE_FAILURE, RETRYABLE_INFRA, UNKNOWN,
-                 HARNESS_FAILURE, INVALID, PLAUSIBILITY_ANOMALY, "SKIPPED") for v in vs):
+                 HARNESS_FAILURE, INVALID, PLAUSIBILITY_ANOMALY, BUDGET_EXHAUSTED,
+                 "SKIPPED") for v in vs):
         return "review-required"
     if all(v in (PASS, EXPECTED_NEGATIVE) for v in vs) and vs:
         if all(v == EXPECTED_NEGATIVE for v in vs):

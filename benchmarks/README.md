@@ -14,17 +14,23 @@ this platform.)
 campaign.py            the only entry point (prepare / qualify / deploy / run / ingest)
 spec.py                campaign spec: JSONC, validation, the scientific hash
 freeze.py              freeze.json: implementation hash + scientific hash + bundle hashes
-verdict.py             the verdict taxonomy (PASS ... EXPECTED_NEGATIVE ... SAFETY_ABORT)
+verdict.py             the verdict taxonomy (PASS ... EXPECTED_NEGATIVE ... BUDGET_EXHAUSTED ... SAFETY_ABORT)
 classifier/            log + response-shape classifier, with per-class provenance
+generation_budget.py   the generation-budget safeguard (2026-12-27): purpose enum,
+                       pre-flight budget validation, post-flight outcome taxonomy,
+                       the shared SSE parse — the single source of truth
 window.py              one enter (watchdog first), one idempotent exit, always
 preflight.py           EXPECTED / OBSERVED / MATCH|DRIFT table before the window opens
 runner.py              the state machine: attempts, resume, gates, stop conditions
 host_failure.py        host-failure stop gate (Xid / MCE / panic / reboot)
 dialects.py            per-PVE-version command tables (only verified syntax renders)
 backends/              Backend interface: real (SSH) and fixture (in-process)
-clients/               bench-llama.py, bench-vllm.py, mm_driver.py (field-proven)
-qualify.py             the P0/P1 qualification matrix (14 scenarios)
+clients/               bench-llama.py, bench-vllm.py, bench-probe.py (the guarded
+                       single-request probe), mm_driver.py (field-proven)
+qualify.py             the P0/P1 qualification matrix
 fixtures/failures/     the historical failure corpus (sanitized) + replay expectations
+test_generation_budget.py   offline regression suite for the budget safeguard (25 tests,
+                       canned SSE fixtures, no sockets/GPU; runs in scripts/verify-research.sh)
 handoff/runbook.md     the one-page executor runbook
 campaigns/             dogfood campaign spec
 ```
@@ -63,6 +69,15 @@ specific observed failure from the 2026-09 campaign series:
 | Q11–Q14 | P1: malformed SSE, unsupported-arch control cell, no-usage stream shape, corpus replay |
 
 P0 must be 10/10 for a bundle to be frozen. P1 warns.
+
+The matrix has grown since the 09-series: each row added afterwards is the
+recurrence of a specific later failure — Q15–Q19 (the 09-13 dogfood), Q27–Q42
+(09-16 execution: probe substitution, isolation, pre-gates, watchdog and
+launch forensics), and Q43 (the 2026-12-27 generation-budget misattribution:
+a budget-hit cell is `BUDGET_EXHAUSTED`, decided before any plausibility gate,
+campaign final `review-required`; a spec-documented budget boundary is
+`EXPECTED_NEGATIVE`). Q43 and the whole budget safeguard run in-process: no
+sockets, no GPU — see `docs/benchmarks.md` ("The generation-budget safeguard").
 
 ## Repair policy
 

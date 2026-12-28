@@ -141,3 +141,11 @@ Observation 3).
 **Recommendation (advisory; the owner decides):** do not surface either model as-is for Nextcloud tool
 use; clear the 35B serving path and re-measure; prefer the 27B only as a continued-evaluation
 candidate; and treat a reduced tool surface as the first thing to try before any model swap.
+
+> **Update (2026-12-28):** the 35B serving path was repaired and re-measured the next day (parser
+backport, multilingual head, KV isolation) — see the
+>[2026-12-28 repair report](2026-12-28-qwen4-35b-repair-parser-multilingual-head-kv-isolation.md).
+The probe-side lesson of this report (a 64-token client cap, an erased `length` finish reason, and
+an input-guard claim read as a model failure) is now mechanically prevented: the generation-budget
+safeguard in `benchmarks/generation_budget.py` (documented in
+>[docs/benchmarks.md](../docs/benchmarks.md), "The generation-budget safeguard").

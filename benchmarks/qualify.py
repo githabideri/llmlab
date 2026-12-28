@@ -1476,6 +1476,38 @@ def q42_getfile_retry_and_diagnosis(tmp):
 p0("Q42 get_file retries transient ssh failures (run #7: one lost fetch voided a good cell) and the final error reports the remote file state (the old version's 2>/dev/null made every failure an empty string)", q42_getfile_retry_and_diagnosis)
 
 
+# ------------------------------------------------- Q43: the generation budget
+
+def q43_budget_exhausted_verdict(tmp):
+    """2026-12-27: a cell whose declared generation budget was reached is
+    BUDGET_EXHAUSTED — its own verdict, decided BEFORE the plausibility gates
+    (the gate below PASSES on purpose, to prove nothing downstream can mask a
+    budget-hit), never a pass, never read as a model finding; the campaign
+    final is review-required. A spec that declared the budget boundary as the
+    question gets EXPECTED_NEGATIVE instead (the 09-12 lesson)."""
+    from benchmarks import verdict as v
+    client = {"valid": True,
+              "runs": [{"finish_reason": "length", "completion_tokens": 4096}],
+              "declared_class": "BUDGET_EXHAUSTED",
+              "budget": {"purpose": "semantic", "budget_tokens": 4096,
+                         "observed_tokens": 4096, "finish_reason": "length"}}
+    gates = [(True, "min_wall_s", "passing gate: a budget-hit must not reach it")]
+    cell = {"cell": "c", "requests": [{"prompt_tokens": 4096, "decode": 4096}],
+            "gates": {"min_wall_s": 30.0}, "expects": {"documented_negative": []}}
+    (verdict, reason) = v.decide(cell, None, gates, client, 40.0)
+    final = v.campaign_final({"c": verdict})
+    ok1 = verdict == "BUDGET_EXHAUSTED" and final == "review-required" \
+        and "4096" in reason and "4096" in reason
+    cell2 = dict(cell)
+    cell2["expects"] = {"documented_negative": ["BUDGET_EXHAUSTED"]}
+    (verdict2, reason2) = v.decide(cell2, None, gates, client, 40.0)
+    ok2 = verdict2 == "EXPECTED_NEGATIVE"
+    return ok1 and ok2, f"inconclusive={verdict} final={final} documented={verdict2}"
+
+
+p0("Q43 budget exhaustion: a budget-hit cell is BUDGET_EXHAUSTED (before any gate, never a pass, final=review-required); a documented budget boundary is EXPECTED_NEGATIVE (2026-12-27 misattribution)", q43_budget_exhausted_verdict)
+
+
 # ------------------------------------------------- Q30-Q33: the workload contract
 def _cell_declared(tokens, min_wall=30.0):
     return {"cell": "c", "requests": [{"prompt_tokens": tokens, "decode": 128}],

@@ -43,6 +43,12 @@ CLASSES = (
                                     # the process dies at argparse before any
                                     # engine exists. A launch defect, never a
                                     # science result (2026-09-16 run #7)
+    "BUDGET_EXHAUSTED",          # the probe's own generation budget was reached
+                                    # (finish_reason "length" / completion >=
+                                    # budget): a CLIENT property, never a model
+                                    # or server finding. Client-declared from the
+                                    # stream evidence; the 2026-12-27 64-token
+                                    # misattribution is its origin
     "UNKNOWN",               # nothing matched — this pages the owner, by design
 )
 
@@ -66,4 +72,5 @@ PROVENANCE = {
     "LMCACHE_PERSISTENCE_SUBPAGE": "LMCache #4731: hybrid subpage geometry persists 1 of N attention pages",
     "LMCACHE_HMA_BOOT_FAILURE": "2026-09-14 s0: LMCacheConnectorV1 (0.5.0) lacks SupportsHMA; vLLM 0.28 failed the hybrid KV promotion and EngineCore died",
     "KV_CONFIG_INVALID": "2026-09-16 run #7 s0/mc: LMCache 0.5.5 MP connector config without kv_role; vLLM 0.28 pydantic validation rejected --kv-transfer-config at argparse",
+    "BUDGET_EXHAUSTED": "2026-12-27: a 64-token budget on a tool-use probe of a 35B MoE model; finish_reason 'length' was erased by a trailing usage-only SSE event and the cap-death was misread as a model failure (reports/2026-12-27-nextcloud-tool-use-35b-vs-27b.md)",
 }

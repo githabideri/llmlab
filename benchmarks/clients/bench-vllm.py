@@ -41,6 +41,9 @@ Modes:
 """
 import argparse, json, math, os, random, re, statistics, sys, threading, time, urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from benchmarks import generation_budget as gb  # noqa: E402  (single source of truth for the budget policy and outcome taxonomy)
+
 # ─────────────────────────── helpers ───────────────────────────
 
 # Endpoint dialect. The vLLM front speaks /v1/completions; the Strata and Maya
@@ -118,7 +121,8 @@ def stream_completions(server, model, prompt, maxtok, thinking_off=True, timeout
     if thinking_off:
         payload["enable_thinking"] = False
     rec = {"t_start": time.time(), "t_first": None, "t_last": None, "t_end": None,
-           "itl_ms": [], "text_parts": []}
+           "itl_ms": [], "text_parts": [], "finish_reason": None,
+           "stream_terminated": False}
     streamed_tokens = 0
     req = urllib.request.Request(ep(server),
                                  data=json.dumps(payload).encode(),
@@ -134,42 +138,61 @@ def stream_completions(server, model, prompt, maxtok, thinking_off=True, timeout
                 continue
             data = chunk[5:].strip()
             if data == "[DONE]":
+                rec["stream_terminated"] = True
                 break
             try:
                 last = json.loads(data)
             except ValueError:
                 continue
-            now = time.time()
-            if rec["t_first"] is None:
-                rec["t_first"] = now
-            elif rec["t_last"] is not None:
-                rec["itl_ms"].append((now - rec["t_last"]) * 1000.0)
-            rec["t_last"] = now
-            t = ""
+            # finish reason: the TERMINAL one. The first non-null value is
+            # captured and never overwritten — several engines send a trailing
+            # usage-only event (empty choices) after the terminal choice, and
+            # taking the last event's choices is how 2026-12-27 lost the
+            # "length" finish reason of a budget-capped response.
             chs = last.get("choices") or []
+            if chs:
+                fr = chs[0].get("finish_reason")
+                if fr is not None and rec["finish_reason"] is None:
+                    rec["finish_reason"] = fr
+            t = ""
             if chs:
                 # /v1/completions sends choices[0].text; the chat dialect sends
                 # choices[0].delta.content. Same token-delta semantics.
                 t = chs[0].get("text", "") or (chs[0].get("delta") or {}).get("content", "")
+            now = time.time()
             if t:
+                # token-carrying events are the only kind that moves the decode
+                # clock: a usage-only or bookkeeping event must not add an ITL
+                # sample or shift t_last (that is not a token).
+                if rec["t_first"] is None:
+                    rec["t_first"] = now
+                elif rec["t_last"] is not None:
+                    rec["itl_ms"].append((now - rec["t_last"]) * 1000.0)
+                rec["t_last"] = now
                 rec["text_parts"].append(t)
                 streamed_tokens += 1
+            elif rec["t_last"] is None and rec["t_first"] is not None:
+                # terminal choice event without a final token: end-of-stream time
+                rec["t_last"] = rec["t_first"]
     rec["t_end"] = time.time()
     usage = _find_usage(last)
     rec["prompt_tokens"] = usage.get("prompt_tokens")
     # vLLM may omit usage entirely on the final chunk: fall back to counting the
     # streamed token-text events (identical to token closure when the server sends
-    # one text delta per token, as the SSE handler does).
+    # one text delta per token, as the SSE handler does). The source is recorded
+    # so a consumer never mistakes a derived count for the engine's own.
     ct = usage.get("completion_tokens")
     if ct is None and streamed_tokens:
         ct = streamed_tokens
     rec["completion_tokens"] = ct
+    if ct is None and streamed_tokens:
+        rec["completion_tokens_source"] = "stream-count"
+    elif ct is not None:
+        rec["completion_tokens_source"] = "usage"
     if rec["prompt_tokens"] is None:
         # Prompt tokenization is not covered by the stream: leave None; finalize()
         # will flag no-usage only when BOTH counts are unknown.
         pass
-    chs = last.get("choices") or []
-    rec["finish_reason"] = chs[0].get("finish_reason") if chs else None
     rec["text"] = "".join(rec["text_parts"])
     return rec
 
@@ -264,10 +287,40 @@ def overlap_proof(records, min_overlap_s):
             ok = ok and (ov >= min_overlap_s)
     return ok, pairs
 
+def budget_note(rec, purpose, budget_tokens, override=None):
+    """Run the shared post-flight outcome classification on one record and
+    attach the budget evidence. For a FLOORED purpose (semantic/reasoning),
+    a budget-hit sets the cell-level declared_class BUDGET_EXHAUSTED (the
+    verdict engine turns it into its own inconclusive cell verdict); for the
+    other purposes the outcome stays a recorded fact (a short-answer canary
+    that misses its budget is a finding, and the gate decides it) — but the
+    budget fact is attached either way, never silent.
+    Returns the outcome."""
+    outcome, _ = gb.classify_outcome(
+        {"finish_reason": rec.get("finish_reason"),
+         "completion_tokens": rec.get("completion_tokens"),
+         "completion_tokens_streamed": rec.get("token_events"),
+         "text": rec.get("text"),
+         "stream_terminated": rec.get("stream_terminated"),
+         "http_status": rec.get("http_status"),
+         "error": rec.get("error"),
+         "malformed": rec.get("malformed", 0)}, budget_tokens)
+    rec["budget_outcome"] = outcome
+    rec["budget"] = {"purpose": purpose, "budget_tokens": budget_tokens,
+                     "observed_tokens": rec.get("completion_tokens"),
+                     "finish_reason": rec.get("finish_reason"),
+                     "override": (override or {}).get("reason")}
+    if outcome == "BUDGET_EXHAUSTED" and purpose in gb.FLOORED_PURPOSES:
+        rec["declared_class"] = "BUDGET_EXHAUSTED"
+    return outcome
+
+
 # ─────────────────────────── modes ───────────────────────────
 
 def m_tgen(server, model, a, out):
     """Canonical sustained decode. Median + distribution over reps, unique nonces."""
+    purpose = gb.purpose_for(a.mode, a.purpose)
+    ov = ({"reason": a.budget_override_reason} if a.budget_override_reason else None)
     runs = []
     for rep in range(a.reps):
         base = out[:-5] if out.endswith(".json") else out
@@ -277,10 +330,11 @@ def m_tgen(server, model, a, out):
         rec["req"] = rep
         rec.update(ts4(rec))
         rec["flags"] = flags
+        budget_note(rec, purpose, a.ntok, ov)
         runs.append(compact_rec(rec, base, rep))
     tgs = [r["tg_s"] for r in runs if r.get("tg_s")]
     res = {"mode": "tgen", "ctx_k": a.ctx_k, "ntok": a.ntok, "reps": a.reps,
-           "runs": runs}
+           "purpose": purpose, "runs": runs}
     if tgs:
         res["median_tg_s"] = round(statistics.median(tgs), 2)
         res["min_tg_s"], res["max_tg_s"] = min(tgs), max(tgs)
@@ -289,6 +343,10 @@ def m_tgen(server, model, a, out):
             res["iqr"] = round(q[-1] - q[0], 2)
         res["median_ttft_s"] = round(statistics.median([r["ttft_s"] for r in runs if r.get("ttft_s")]), 3)
     res["valid"] = all(not r.get("hard_fail") for r in runs)
+    if any(r.get("declared_class") for r in runs):
+        ex = next(r for r in runs if r.get("declared_class"))
+        res["declared_class"] = "BUDGET_EXHAUSTED"
+        res["budget"] = ex.get("budget")
     json.dump(res, open(out, "w"), indent=2)
     print(json.dumps({k: res.get(k) for k in
                       ("median_tg_s", "min_tg_s", "max_tg_s", "median_ttft_s", "valid")}))
@@ -296,6 +354,8 @@ def m_tgen(server, model, a, out):
 
 def m_conc(server, model, a, out):
     """N parallel identical requests + overlap proof gate."""
+    purpose = gb.purpose_for(a.mode, a.purpose)
+    ov = ({"reason": a.budget_override_reason} if a.budget_override_reason else None)
     results, lock = {}, threading.Lock()
     def worker(r):
         base = out[:-5] if out.endswith(".json") else out
@@ -303,6 +363,7 @@ def m_conc(server, model, a, out):
                                  a.ntok, a.thinking_off)
         rec, flags = finalize(rec, a.ctx_k * 1000, a.client_encoded_tokens)
         rec["req"] = r; rec.update(ts4(rec)); rec["flags"] = flags
+        budget_note(rec, purpose, a.ntok, ov)
         with lock:
             results[r] = compact_rec(rec, base, r)
     t0 = time.time()
@@ -313,12 +374,17 @@ def m_conc(server, model, a, out):
     ok, pairs = overlap_proof(recs, a.min_overlap_s)
     tot = sum(r.get("completion_tokens") or 0 for r in recs)
     res = {"mode": "conc", "n": a.conc, "ctx_k": a.ctx_k, "ntok": a.ntok,
+           "purpose": purpose,
            "wall_s": round(wall, 1), "aggregate_tg_s": round(tot / max(wall, 1e-9), 2),
            "overlap_valid": ok, "overlap_pairs": pairs,
            "per_req": recs,
            "median_per_req_tg_s": round(statistics.median(
                [r["tg_s"] for r in recs if r.get("tg_s")]), 2) if any(r.get("tg_s") for r in recs) else None,
            "valid": ok and all(not r.get("hard_fail") for r in recs)}
+    if any(r.get("declared_class") for r in recs):
+        ex = next(r for r in recs if r.get("declared_class"))
+        res["declared_class"] = "BUDGET_EXHAUSTED"
+        res["budget"] = ex.get("budget")
     json.dump(res, open(out, "w"), indent=2)
     print(json.dumps({"n": a.conc, "wall_s": res["wall_s"], "aggregate_tg_s": res["aggregate_tg_s"],
                       "overlap_valid": ok, "min_pair_overlap_s":
@@ -348,11 +414,13 @@ def m_qos(server, model, a, out):
         bigs.append(rec)
     decs = []        # compact records (raw itl/tok_t -> .dat sidecars)
     decs_full = []   # full records (with tok_t) used ONLY for phase classification
+    purpose = gb.purpose_for(a.mode, a.purpose)
     def decode(r):
         rec = stream_completions(server, model, make_prompt(a.ctx_k * 1000, f"dec{r}-"),
                                  decode_maxtok, a.thinking_off)
         rec, _ = finalize(rec, a.ctx_k * 1000, a.client_encoded_tokens)
         rec["req"] = r; rec.update(ts4(rec))
+        budget_note(rec, purpose, decode_maxtok)
         # per-token wall times: rebuild from itl walk starting at t_first
         toks = [rec["t_first"]]
         for dt in rec["itl_ms"]:
@@ -402,18 +470,21 @@ def m_prefix(server, model, a, out):
     ctx = a.ctx_k * 1000
     shared = make_agent_session(ctx)
     sub = []
+    purpose = gb.purpose_for(a.mode, a.purpose)
     def one(name, prompt, suffix_unique=True):
         base = out[:-5] if out.endswith(".json") else out
         p = prompt if not suffix_unique else prompt + f" (tail {nonce(name)})"
         rec = stream_completions(server, model, p, a.ntok, a.thinking_off)
         rec, flags = finalize(rec, ctx)
         rec["subcell"] = name; rec.update(ts4(rec)); rec["flags"] = flags
+        budget_note(rec, purpose, a.ntok)
         sub.append(compact_rec(rec, base, name))
     one("cold-1", make_agent_session(ctx, diverge_mid=True), suffix_unique=False)
     one("warm-1", shared)
     one("miss-1", make_agent_session(ctx, diverge_mid=True))
     one("warm-2", shared)  # second warm: hit-rate confirmation
-    res = {"mode": "prefix", "ctx_k": a.ctx_k, "ntok": a.ntok, "runs": sub}
+    res = {"mode": "prefix", "ctx_k": a.ctx_k, "ntok": a.ntok, "purpose": purpose,
+           "runs": sub}
     ttfts = {r["subcell"]: r.get("ttft_s") for r in sub}
     res["ttft_by_subcell"] = ttfts
     res["valid"] = all(not r.get("hard_fail") for r in sub)
@@ -498,6 +569,11 @@ def m_recall(server, model, a, out):
             # completion_tokens / decode_tps, which only finalize() derives.
             r, flags = finalize(r, target, a.client_encoded_tokens)
             r["flags"] = flags
+            # budget fact (purpose short-answer by construction: the expected
+            # answer is a code, a small JSON value). If the 120-token budget is
+            # hit that is a FINDING here (the code did not fit), not a model
+            # failure — the fact is recorded either way.
+            budget_note(r, "short-answer", 120)
             r["frac"] = f["frac"]
             r.update(ts4(r))
             base = out[:-5] if out.endswith(".json") else out
@@ -527,7 +603,15 @@ def m_canary(server, model, a, out):
             j = post(ep(server), payload, timeout=300)
             ch = j["choices"][0]
             text = ch.get("text") or (ch.get("message") or {}).get("content", "")
+            # budget fact via the shared classifier (purpose short-answer: a
+            # budget-hit on the fixed canary length is a finding the battery
+            # surfaces, not a model verdict — but it is recorded, never silent)
+            outcome, _ = gb.classify_outcome({
+                "finish_reason": ch.get("finish_reason"),
+                "completion_tokens": (j.get("usage") or {}).get("completion_tokens"),
+                "text": text, "stream_terminated": True, "malformed": 0}, n)
             issues = []
+            if outcome == "BUDGET_EXHAUSTED": issues.append("budget-exhausted")
             if not text.strip(): issues.append("empty")
             if len(set(text)) < 8 and len(text) > 40: issues.append("repetition")
             rep = max((len(m.group(0)) for m in re.finditer(r"(\b\w+\b)( ?\b\w+\b){6,}", text)), default=0)
@@ -552,8 +636,12 @@ def m_selftest(a, out):
     ITL_MS, TTFT_S, TOKS = 20.0, 1.0, 100  # 100 tok => ~2s decode window, comfortably above the 1s overlap gate
     failures = []
 
-    def sse_handle(body, serialize):
-        """'serialize' = start only when previous request fully done."""
+    def sse_handle(body, serialize, trailing_usage=False):
+        """'serialize' = start only when previous request fully done.
+        'trailing_usage' = the 2026-12-27 shape: terminal choice event with
+        a finish reason, THEN a usage-only event (empty choices), THEN [DONE].
+        The client must keep the finish reason and must not count the
+        usage-only event as a token (no spurious ITL sample)."""
         state = {"busy": False}
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *x): pass
@@ -568,11 +656,21 @@ def m_selftest(a, out):
                 self.end_headers()
                 time.sleep(TTFT_S)
                 for k in range(TOKS):
-                    data = json.dumps({"choices": [{"text": "x", "index": 0}],
-                                       "usage": None if k < TOKS - 1 else
-                                       {"prompt_tokens": 100, "completion_tokens": k + 1}})
+                    last_tok = k == TOKS - 1
+                    if trailing_usage:
+                        data = json.dumps({"choices": [{"text": "x", "index": 0,
+                                                       "finish_reason": "stop" if last_tok else None}]})
+                    else:
+                        data = json.dumps({"choices": [{"text": "x", "index": 0}],
+                                           "usage": None if k < TOKS - 1 else
+                                           {"prompt_tokens": 100, "completion_tokens": k + 1}})
                     self.wfile.write(f"data: {data}\n\n".encode()); self.wfile.flush()
                     time.sleep(ITL_MS / 1000.0)
+                if trailing_usage:
+                    data = json.dumps({"choices": [],
+                                       "usage": {"prompt_tokens": 100,
+                                                 "completion_tokens": TOKS}})
+                    self.wfile.write(f"data: {data}\n\n".encode()); self.wfile.flush()
                 self.wfile.write(b"data: [DONE]\n\n")
                 if serialize:
                     state["busy"] = False
@@ -604,6 +702,24 @@ def m_selftest(a, out):
           f"(e2e {r0['e2e_s']} ~ {TTFT_S + TOKS*ITL_MS/1000.0}s)")
     srv.shutdown(); srv.server_close(); time.sleep(0.3)
 
+    # stream-closure regression (2026-12-27): the terminal finish reason must
+    # survive a trailing usage-only event, and that event must not add an ITL
+    # sample (it is bookkeeping, not a token).
+    print(f"selftest: trailing-usage stream (finish reason + ITL hygiene)")
+    srv2 = sse_handle(None, serialize=False, trailing_usage=True)
+    a.ntok = TOKS
+    r2 = stream_completions(f"http://127.0.0.1:{a.selftest_port}", "selftest",
+                            make_prompt(100, "tr-"), TOKS, True)
+    check("finish-reason-preserved", r2["finish_reason"] == "stop",
+          f"(trailing usage-only event must not erase it)")
+    check("usage-from-trailing-event", r2["completion_tokens"] == TOKS
+          and r2["completion_tokens_source"] == "usage",
+          f"({r2['completion_tokens']}, source {r2.get('completion_tokens_source')})")
+    check("no-spurious-itl", len(r2["itl_ms"]) == TOKS - 1,
+          f"({len(r2['itl_ms'])} intervals for {TOKS} tokens; a usage event is not a token)")
+    check("stream-terminated-flag", r2["stream_terminated"] is True)
+    srv2.shutdown(); srv2.server_close()
+
     print("selftest: serialized server (expect overlap INVALID — proof must catch it)")
     srv = sse_handle(None, serialize=True)
     a.conc = 2; a.reps = 1
@@ -624,6 +740,13 @@ def main():
     ap.add_argument("--mode", required=True,
                     choices=["warmup", "tgen", "conc", "qos", "prefix", "recall", "canary", "selftest"])
     ap.add_argument("--model", default="qwen3.8-27b-dual")
+    ap.add_argument("--purpose", default=None, choices=list(gb.PURPOSES),
+                    help="what the answer is allowed to look like (default: derived "
+                         "from --mode; see benchmarks/generation_budget.py). A floored "
+                         "purpose (semantic/reasoning) below the budget floor is "
+                         "refused pre-flight without --budget-override-reason")
+    ap.add_argument("--budget-override-reason", default=None,
+                    help="documented reason for a below-floor budget (recorded in the evidence)")
     ap.add_argument("--ctx-k", type=float, default=2)
     ap.add_argument("--ntok", type=int, default=1024)
     ap.add_argument("--conc", type=int, default=2)
@@ -652,6 +775,20 @@ def main():
         os.makedirs(rdir, exist_ok=True)
     global CHAT
     CHAT = a.chat
+    # pre-flight budget policy (the 2026-12-27 safeguard, shared module):
+    # a floored purpose below the floor is refused BEFORE any request.
+    # recall/canary carry their budget inside the client (short-answer by
+    # construction); the check applies to the sent --ntok.
+    if a.mode != "selftest":
+        purpose = gb.purpose_for(a.mode, a.purpose)
+        if purpose in gb.FLOORED_PURPOSES and a.ntok is not None:
+            ov = ({"reason": a.budget_override_reason}
+                  if a.budget_override_reason else None)
+            ok, probs, _ = gb.validate_budget(purpose, a.ntok, ov)
+            if not ok:
+                for p in probs:
+                    print("BUDGET POLICY (pre-flight, no request sent):", p, file=sys.stderr)
+                sys.exit(2)
     if a.mode == "warmup":
         if CHAT:
             j = post(ep(a.server), {"model": a.model,

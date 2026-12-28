@@ -12,12 +12,19 @@ the scientific hash after any repair and refuses to continue if it moved.
 
 `campaign prepare` fails loud on: missing sha fields (prepare fills them from
 the live artifacts), gates not sized per cell, documented_negative classes not
-in the classifier registry, and repair classes outside the known set.
+in the classifier registry, repair classes outside the known set, and — since
+the 2026-12-27 budget misattribution — generation budgets: a floored purpose
+(semantic/reasoning) with a budget below the floor and no documented
+override, and a sent `--ntok` that diverges from the cell's declared decode.
+The policy itself lives in generation_budget.py (single source of truth);
+this only calls it.
 """
 import copy
 import hashlib
 import json
 import re
+
+from . import generation_budget as gb
 
 # --- jsonc (JSON + // comments + trailing commas) ------------------------------
 
@@ -106,7 +113,60 @@ def validate(spec, strict=True):
                 problems.append(f"cell {cell.get('cell') or cell.get('id')}: documented_negative "
                                 f"class '{c}' not in the classifier registry")
             dn.add(c)
+
+    if strict:
+        problems += _budget_problems(spec)
     return problems
+
+
+def _arg_value(args, flag):
+    if isinstance(args, list) and flag in args:
+        i = args.index(flag)
+        if i + 1 < len(args):
+            return args[i + 1]
+    return None
+
+
+def _budget_problems(spec):
+    """Pre-freeze generation-budget checks (the 2026-12-27 safeguard).
+
+    Per cell: the purpose is the cell's `purpose` field when declared,
+    otherwise derived from the client's --mode (see gb.MODE_DEFAULT_PURPOSE).
+    The sent budget is the client's --ntok when present (recall/canary run
+    their budget inside the client; there is nothing external to check).
+    Two rules, both delegated to generation_budget.validate_budget:
+      1. a floored purpose (semantic/reasoning) below the floor without a
+         documented override (cell field `budget_override: {reason}`) is a
+         spec error — the 12-27 shape, caught before freeze instead of after
+         the cap; and
+      2. the sent --ntok must equal the declared decode in the cell's
+         requests: a budget that diverges from the declared workload is how
+         a probe silently carries its own cap.
+    """
+    out = []
+    for i, cell in enumerate(spec.get("matrix", [])):
+        name = cell.get("cell") or cell.get("id") or f"matrix[{i}]"
+        client = cell.get("client") or {}
+        args = client.get("args") or []
+        mode = _arg_value(args, "--mode")
+        declared = cell.get("purpose")
+        try:
+            purpose = gb.purpose_for(mode, declared)
+        except ValueError as e:
+            out.append(f"cell {name}: {e}")
+            continue
+        ntok = _arg_value(args, "--ntok")
+        ntok = int(ntok) if ntok is not None else None
+        req = (cell.get("requests") or [{}])[0]
+        dec = req.get("decode")
+        if ntok is not None and dec is not None and ntok != int(dec):
+            out.append(f"cell {name}: sent --ntok {ntok} != declared decode {dec} "
+                       "(a probe must carry exactly the budget its workload declares)")
+        if purpose in gb.FLOORED_PURPOSES and ntok is not None:
+            ok, probs, _ = gb.validate_budget(purpose, ntok, cell.get("budget_override"))
+            for p in probs:
+                out.append(f"cell {name}: {p}")
+    return out
 
 
 # --- scientific hash -------------------------------------------------------------

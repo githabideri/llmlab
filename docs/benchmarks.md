@@ -99,6 +99,71 @@ The invariant was never "60 K takes more than 30 s". It was "**the 60 K request 
 
 Every critical quantity carries **provenance** (`{value, source}`: client-tokenizer, vllm-usage, server-log, client-monotonic) so the runner evaluates facts rather than treating one client JSON as the oracle. A request's **kind** (`first_touch`, `cached_return`, `pressure`, …) selects *which evidence is required* — not which time constants apply. Brand-new hardware with no baseline is a non-problem: the engine's own token accounting validates the workload, and the wall time is free to be whatever physics produced.
 
+## The generation-budget safeguard (2026-12-27)
+
+The 35B-A3B MoE tool-use check of 2026-12-27 ([report](../reports/2026-12-27-nextcloud-tool-use-35b-vs-27b.md)) failed for reasons the model had nothing to do with: the probe sent `max_tokens: 64`, the engine stopped the response at the cap (a `length` finish reason), a **trailing usage-only SSE event with empty choices erased that finish reason** in the client, the truncated response then tripped a server-side input guard ("your message was empty"), and the session that ran the probe read the whole chain as a model defect. A cap is a **property of the probe, not of the measured system** — and the tooling had no way to say so, because the fact that would say so (the finish reason) was gone and the budget was written down nowhere.
+
+The safeguard is one module, `benchmarks/generation_budget.py` — the **single source of truth**; the campaign spec validator, the campaign client, the probe CLI, and the verdict engine all call it, none re-implements it.
+
+**The purpose enum.** Every probe declares what its answer is allowed to look like:
+
+| Purpose | Meaning | Budget policy |
+|---|---|---|
+| `throughput` | the budget *is* the workload (sustained decode of N tokens) | budget is a workload parameter; no floor |
+| `timing` | the measurement is latency (TTFT, prefix profile) | budget irrelevant; no floor |
+| `short-answer` | the answer is known to be short (a code, a small JSON value — canaries, recall markers) | no floor; a miss of the budget is a *finding* (the answer did not fit), recorded as such |
+| `semantic` | the answer's content answers the question and may be long | floor **4096** tokens |
+| `reasoning` | chain-of-thought tasks; the chain may be long | floor **4096** tokens (absolute minimum 16, even overridden) |
+
+Campaign cells without an explicit `purpose` field derive one from the client mode (`tgen`/`conc`/`qos` → throughput, `prefix`/`warmup` → timing, `canary`/`recall` → short-answer), so existing specs stay valid.
+
+**Pre-flight (before any request is sent).** Two rules, both enforced:
+
+1. A floored purpose below the floor is rejected **without a documented override** (a `budget_override: {"reason": "..."}` in the spec cell, or `--budget-override-reason` on the CLI; a bare boolean or empty reason does not count). This is the exact 12-27 shape, caught at freeze instead of after the cap.
+2. The sent budget (the client's `--ntok`) must **equal the declared decode** in the cell's `requests` — a probe that silently carries a different budget than the workload it claims is the incident's second half.
+
+The campaign enforces both in `spec.validate()` at `prepare` (the pre-freeze hook); the probe CLI enforces them before the HTTP request.
+
+**Post-flight (the outcome taxonomy).** Every probe record ends in one of:
+
+```
+COMPLETED            terminated within budget (stop / tool-call)
+BUDGET_EXHAUSTED     the declared budget was reached — INCONCLUSIVE: the answer
+                     is truncated, so the question is unanswered. Not a model
+                     failure, not a pass.
+EXPLICIT_EMPTY       the server claimed the input was empty (an input-guard
+                     event; nothing was generated) — the 12-27 surface
+STREAM_INTERRUPTED   the connection died mid-stream (no terminal event)
+STREAM_INCOMPLETE    the stream closed cleanly but never emitted a finish reason
+MALFORMED_SSE        unparseable frames and no usable terminal state
+SERVER_ERROR / TRANSPORT_ERROR   infrastructure, not the model
+UNKNOWN              unrecognized shape — surfaced, never silent
+```
+
+The decision order is load-bearing: transport/server > malformed > no-terminal > **explicit-empty** > **budget** > completion. The budget check runs **before any reading of the response content** — a truncated answer must never be graded on what it says (that is the 12-27 misattribution). The explicit-empty check runs before the budget one because the guard's claim is a complete message *about the input*, not generated content.
+
+**The verdict.** In the campaign platform a budget-hit on a floored purpose is the client-declared class `BUDGET_EXHAUSTED`, which the verdict engine maps to its own **cell verdict** (not `HARNESS_FAILURE` — our code did not crash — not `INVALID` — the measurement was sound; the question is simply unanswered). It is decided before the plausibility gates, so no gate can mask it, and a campaign containing one ends `review-required`. A spec that declared the budget boundary as the question gets `EXPECTED_NEGATIVE` instead (the documented-negative rule) — the cap then *is* the measurement. For non-floored purposes a budget-hit stays a recorded fact in the record and the normal gates decide the cell, exactly as before.
+
+**The finish-reason fix.** The shared SSE parser (`parse_sse_stream`) keeps the **first non-null** finish reason across trailing usage-only events, and usage-only events move neither the decode clock nor the ITL sample list (they are bookkeeping, not tokens). `bench-vllm`'s selftest includes the 12-27 shape as a regression case (terminal choice → usage-only event → `[DONE]`; finish reason preserved, usage captured, no spurious ITL sample).
+
+**The probe CLI.** Ad-hoc validation goes through `benchmarks/clients/bench-probe.py` — one request, one JSONL evidence record, a purpose-scoped budget, distinct exit codes so a reader of the exit code can never read a budget-hit as a pass:
+
+```
+python3 benchmarks/clients/bench-probe.py \
+    --server http://<gpu-server>:8124 --model <model-id> \
+    --prompt-file probe.txt --purpose semantic [--budget 4096] \
+    [--api-key-file KEYFILE] [--out probe.jsonl]
+
+exit  0  COMPLETED
+       1  EXPLICIT_EMPTY (inconclusive about the model)
+       2  pre-flight rejection (no request was sent)
+       3  BUDGET_EXHAUSTED (inconclusive — the answer is truncated)
+       4  TRANSPORT / SERVER / MALFORMED / INTERRUPTED / INCOMPLETE (infra)
+       5  UNKNOWN
+```
+
+**Coverage boundary.** The safeguard covers every request made **through** the module — the campaign path and the probe CLI. An arbitrary script that bypasses llmlab (a hand-rolled curl, a one-off agent script) cannot inherit it; the 12-27 incident was exactly such a script, which is why the ad-hoc entry point above exists and is the standard for probe work in this repo.
+
 ## Execution lanes: chop and paved (2026-09-16)
 
 A measurement question on live hardware is reached by one of two lanes. The lane is a *process* choice, not a different engine — paved is this platform; chop is a brief-driven mode that deliberately does not use it.
